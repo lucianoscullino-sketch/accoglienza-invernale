@@ -6,8 +6,7 @@
 
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase-admin";
-import type { DailyLog, Org, Proposal, ServiceUser, Stop, StopLog } from "@/lib/types";
-import { allRecs } from "@/lib/report";
+import type { DailyLog, Org, ServiceUser, Stop, StopLog } from "@/lib/types";import { allRecs } from "@/lib/report";
 import { buildExcelBlob, blobToBase64, reportFileName } from "@/lib/excel";
 
 export const runtime = "nodejs";
@@ -96,35 +95,26 @@ export async function GET(req: Request) {
   }
 
   // 6) Leggi dati da Supabase (service role)
-  const [usersRes, logsRes, proposalsRes, stopsRes, stopLogsRes, orgsRes] = await Promise.all([
+    const [usersRes, logsRes, stopsRes, stopLogsRes, orgsRes] = await Promise.all([
     admin.from("service_users").select("*"),
     admin.from("daily_logs").select("*").eq("date", outingDate),
-    admin.from("proposals").select("*"),
     admin.from("stops").select("*"),
     admin.from("stop_logs").select("*").eq("date", outingDate),
     admin.from("organizations").select("*"),
   ]);
 
-  if (
-    usersRes.error ||
-    logsRes.error ||
-    proposalsRes.error ||
-    stopsRes.error ||
-    stopLogsRes.error ||
-    orgsRes.error
-  ) {
+  if (usersRes.error || logsRes.error || stopsRes.error || stopLogsRes.error || orgsRes.error) {
     return NextResponse.json({ error: "Errore nella lettura dei dati." }, { status: 500 });
   }
 
   const users = (usersRes.data || []) as ServiceUser[];
   const logs = (logsRes.data || []) as DailyLog[];
-  const proposals = (proposalsRes.data || []) as Proposal[];
   const stops = (stopsRes.data || []) as Stop[];
   const stopLogs = (stopLogsRes.data || []) as StopLog[];
   const orgs = (orgsRes.data || []) as Org[];
 
   // 7) Costruisci righe del report
-  const recs = allRecs(users, logs, proposals).filter((r) => r.date === outingDate);
+  const recs = allRecs(users, logs).filter((r) => r.date === outingDate);
   const stopLogsDay = stopLogs.filter((g) => g.date === outingDate);
 
   if (recs.length === 0 && stopLogsDay.length === 0) {

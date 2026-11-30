@@ -61,38 +61,6 @@ export interface StopLog {
   updated_at?: string;
 }
 
-export interface ProposalVerification {
-  id?: string;
-  proposal_id: string;
-  date: string;
-  org_id: string;
-  found: boolean;
-  provided: string[];
-  requested: string;
-  note: string;
-  extra?: string; // "Note uscita": annotazione libera dell'uscita, distinta da note
-  created_at?: string;
-}
-
-type ProposalStatus = "pending" | "validated" | "rejected";
-
-export interface Proposal {
-  id: string;
-  name: string;
-  description: string;
-  lat: number;
-  lng: number;
-  proposed_by: string;
-  status: ProposalStatus;
-  validated_into: string | null;
-  created_at: string; // ISO
-  suspended?: boolean; // sospesa dal coordinamento: fuori da mappa ed elenchi
-  suspension_note?: string; // motivo della sospensione
-  verifications?: ProposalVerification[];
-  stop_id: string | null; // tappa di assegnazione (null = fuori tappa)
-  multiple?: boolean; // per utenti numerosi non identificati singolarmente (es. "senza fissa dimora", "famiglia di 4 persone", ecc.)
-}
-
 // Avviso del coordinamento a tutte le associazioni: resta visibile in testata
 // al pannello di ogni account (associazioni comprese) finché non viene rimosso.
 export interface Notice {
@@ -111,12 +79,6 @@ export interface CalendarOverride {
 interface SatConfig {
   order: string[];
   start: string; // sabato di riferimento del turno 1
-}
-
-export interface Settings {
-  id: string;
-  weekly: Record<string, string>;
-  sat: SatConfig;
 }
 
 export interface Settings {

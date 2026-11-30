@@ -1,16 +1,15 @@
 "use client";
 
-// Applicazione principale: mappa, elenco, schede, esiti firmati, proposte,
-// calendario delle uscite e report. Dati letti/scritti su Supabase (RLS).
+// Applicazione principale: mappa, elenco tappe, schede, esiti firmati, tappe
+// proposte da validare, calendario delle uscite e report. Dati letti/scritti
+// su Supabase (RLS).
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import MapView, { type MapItem, type Selection } from "@/components/MapView";
 import type { EntryValues } from "@/components/EntryFields";
-import ProposeForm from "@/components/ProposeForm";
 import ProposeStopForm from "@/components/ProposeStopForm";
 import UserDetail from "@/components/UserDetail";
-import PropDetail from "@/components/PropDetail";
 import StopDetail from "@/components/StopDetail";
 import Popup from "@/components/Popup";
 import CalendarView from "@/components/CalendarView";
@@ -25,8 +24,6 @@ import type {
   Notice,
   Org,
   Profile,
-  Proposal,
-  ProposalVerification,
   ServiceUser,
   Settings,
   Status,
@@ -34,7 +31,7 @@ import type {
   StopLog,
 } from "@/lib/types";
 import { effDutyId } from "@/lib/duty";
-import { DAY, ST_LABEL, addDaysKey, fmtDay, fmtDM, orgName, parseCal, today } from "@/lib/format";
+import { ST_LABEL, addDaysKey, fmtDay, orgName, parseCal, today } from "@/lib/format";
 import { openGoogleMaps } from "@/lib/maps";
 import { allRecs } from "@/lib/report";
 import { blobToBase64, buildExcelBlob, downloadExcel, reportFileName } from "@/lib/excel";
@@ -230,14 +227,12 @@ export default function App({ profile }: { profile: Profile }) {
   // Bandierina "Tappe proposte" sulla mappa (spenta di default): mostra i pin piccoli a bordo viola.
   const [showStopProps, setShowStopProps] = useState(false);
   const [logs, setLogs] = useState<DailyLog[]>([]);
-  const [proposals, setProposals] = useState<Proposal[]>([]);
   const [overrides, setOverrides] = useState<CalendarOverride[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   // Avvisi del coordinamento a TUTTE le associazioni (migrazione 0013):
   // restano in testata al pannello di ogni account finché non vengono rimossi.
   const [notices, setNotices] = useState<Notice[]>([]);
   const [noticesErr, setNoticesErr] = useState("");
-  // Tappe marcate come servite dal coordinamento (anche se non hanno utenti)
   // Stato servita/da servire delle tappe: letto da served_at (Supabase),
   // non più in client-side state. Reset automatico alle 20:00 del giorno successivo.
   // Composizione dell'avviso (solo coordinamento), aperta dal tab Comunicazioni.
@@ -267,7 +262,7 @@ export default function App({ profile }: { profile: Profile }) {
   // --- stato interfaccia ---
   const [tab, setTab] = useState<Tab>("utenti");
   const [selected, setSelected] = useState<Selection | null>(null);
-  // Tappa da riaprire alla chiusura di una scheda utente/proposta aperta da dentro la scheda tappa.
+  // Tappa da riaprire alla chiusura di una scheda utente aperta da dentro la scheda tappa.
   const [returnStopId, setReturnStopId] = useState<string | null>(null);
   // Id della tappa attualmente in modifica: solo il suo pin è trascinabile sulla mappa.
   const [editingStopId, setEditingStopId] = useState<string | null>(null);
@@ -371,16 +366,13 @@ export default function App({ profile }: { profile: Profile }) {
       try {
         const sb = supabase();
         const prPromise = sb.from("profiles").select("*").order("created_at", { ascending: true });
-        const [o, pr, u, l, p, c, s, su, st, nt, sl, pl] = await Promise.all([
+        const [o, pr, u, l, c, s, su, st, nt, sl, pl] = await Promise.all([
           sb.from("organizations").select("id, name").order("name"),
           prPromise,
           sb.from("service_users").select("*").eq("active", true),
           fetchAll<DailyLog>((a, b) =>
             sb.from("daily_logs").select("*").order("date", { ascending: false }).order("id").range(a, b)
           ),
-          sb.from("proposals")
-            .select("*, verifications:proposal_verifications(*)")
-            .order("created_at", { ascending: false }),
           sb.from("calendar_overrides").select("*"),
           sb.from("settings").select("*").eq("id", "main").maybeSingle(),
           sb.from("stops").select("*").order("name"),
@@ -422,14 +414,6 @@ export default function App({ profile }: { profile: Profile }) {
         }
         if (l.error) problems.push(`registri: ${msg(l.error)}`);
         else setLogs((l.data || []) as DailyLog[]);
-        if (p.error) problems.push(`proposte: ${msg(p.error)}`);
-        else
-          setProposals(
-            ((p.data || []) as Proposal[]).map((x) => ({
-              ...x,
-              verifications: [...(x.verifications || [])].sort((a, b) => a.date.localeCompare(b.date)),
-            }))
-          );
         if (c.error) problems.push(`calendario: ${msg(c.error)}`);
         else setOverrides((c.data || []) as CalendarOverride[]);
         if (s.error) problems.push(`impostazioni: ${msg(s.error)}`);
@@ -492,14 +476,13 @@ export default function App({ profile }: { profile: Profile }) {
   const SHIFT_SWITCH_HOUR = 20;
   const serviceDayKey = (d: Date = new Date()): string =>
     new Date(d.getTime() - SHIFT_SWITCH_HOUR * 3600 * 1000).toLocaleDateString("sv-SE"); // YYYY-MM-DD
-  // Data dell'uscita "aperta" ora: con questa si leggono e si salvano esiti e visite
+  // Data dell'uscita "aperta" ora: con questa si leggono e si salvano esiti
   const serviceKey = serviceDayKey();
 
   // Fino alle 20:00 scrive l'associazione uscita ieri, dopo quella di stasera.
-  // Il coordinamento scrive sempre.
+  // Il coordinamento non fa uscite: non registra esiti serali.
   const activeDuty = dutyOrg(serviceKey);
   const isActiveOrg = !isAdmin && !!myOrg && activeDuty?.id === myOrg;
-  const canWrite = isAdmin || isActiveOrg;
 
   // Popup di briefing: si ripresenta a ogni refresh finché l'associazione ha
   // il turno stasera (riepilogo della sera prima), più eventuali avvisi del
@@ -538,17 +521,11 @@ export default function App({ profile }: { profile: Profile }) {
 
   // Solo l'associazione in uscita nel giorno di servizio può modificare lo stato
   const canResetServed = isActiveOrg;
-  const expTime = (p: Proposal) => new Date(p.created_at).getTime() + 7 * DAY;
   // Tappe proposte dalle associazioni (stops con status "pending") da validare
   const pendingStops = stops.filter((st) => st.status === "pending");
 
   // Selezione evidenziata sulla mappa: la scheda aperta oppure la tappa evidenziata.
   const mapSelected: Selection | null = selected ?? (hlStop ? { kind: "stop", id: hlStop } : null);
-
-  const daysLeft = (p: Proposal) => Math.ceil((expTime(p) - Date.now()) / DAY);
-  // Proposte eliminate dal coordinamento (soft-delete): fuori da mappa ed
-  // elenchi di default, ma rivisibili con il flag "Eliminati" come le utenze.
-  const deletedProps = proposals.filter((p) => p.suspended && p.status === "rejected");
 
   const mapItems: MapItem[] = [
     // Le tappe sono sempre mostrate (anche se vuote); sospese/eliminate solo
@@ -615,40 +592,21 @@ export default function App({ profile }: { profile: Profile }) {
             isProposal: true,
          }))
       : []),
-
-    // Proposte eliminate fuori tappa, visibili col flag "Eliminati".
-    ...(showDeleted
-      ? deletedProps.filter((p) => !p.stop_id).map((p) => ({
-          kind: "prop" as const,
-          id: p.id,
-          lat: p.lat,
-          lng: p.lng,
-          st: "missing" as Status,
-          name: p.name,
-          tip: "proposta eliminata",
-          inactive: "del" as const,
-          stop_id: p.stop_id,
-        }))
-      : []),
+    // Pin provvisorio durante il posizionamento (nuova tappa o proposta dell'associazione).
     ...(placing && draftPos
-      ? [{ kind: "draft" as const, id: "draft", lat: draftPos.lat, lng: draftPos.lng, st: "prop" as const, name: "Nuova proposta" }]
+      ? [{ kind: "draft" as const, id: "draft", lat: draftPos.lat, lng: draftPos.lng, st: "prop" as const, name: creatingStop ? "Nuova tappa" : "Nuova proposta" }]
       : []),
   ];
 
-  // --- selezione e proposta ---
-  function select(kind: "user" | "prop" | "stop", id: string, fromMap: boolean) {
+  // --- selezione e creazione ---
+  function select(kind: Selection["kind"], id: string, fromMap: boolean) {
     userDirtyRef.current = false;
     if (fromMap) setHlStop(kind === "stop" ? id : null);
     setReturnStopId(null);
     setSelected({ kind, id });
     setPlacing(false);
     if (fromMap) {
-      const o =
-        kind === "stop"
-          ? stops.find((s) => s.id === id)
-          : kind === "user"
-            ? users.find((u) => u.id === id)
-            : proposals.find((p) => p.id === id);
+      const o = kind === "stop" ? stops.find((s) => s.id === id) : users.find((u) => u.id === id);
       if (o) setFocus({ lat: o.lat, lng: o.lng, n: Date.now() });
     } else {
       if (typeof window !== "undefined" && window.matchMedia("(max-width:899px)").matches) {
@@ -662,7 +620,7 @@ export default function App({ profile }: { profile: Profile }) {
     setSelected(null);
     setFocus(null);
   }
-  // Chiude la scheda utente/proposta: se era stata aperta dalla scheda tappa, torna a quella.
+  // Chiude la scheda utente: se era stata aperta dalla scheda tappa, torna a quella.
   function backToStopOrClose() {
     userDirtyRef.current = false;
     if (returnStopId && stops.some((x) => x.id === returnStopId)) {
@@ -681,8 +639,9 @@ export default function App({ profile }: { profile: Profile }) {
     }
     backToStopOrClose();
   }
+  // "Proponi utente": solo l'associazione in turno (crea una tappa in attesa di validazione).
   function startPropose() {
-    if (!canWrite) return;
+    if (!isActiveOrg) return;
     setPlacing(true);
     setSelected(null);
     setDraftPos(null);
@@ -741,7 +700,7 @@ export default function App({ profile }: { profile: Profile }) {
   }
 
   // Sposta una tappa o un utente trascinando il pin sulla mappa principale.
-  async function onMapMove(kind: "user" | "prop" | "stop", id: string, lat: number, lng: number) {
+  async function onMapMove(kind: Selection["kind"], id: string, lat: number, lng: number) {
     if (kind === "stop") {
       const s = stops.find((x) => x.id === id);
       if (s) await saveStop(s.id, { name: s.name, lat, lng, note: s.note || "" });
@@ -990,52 +949,9 @@ export default function App({ profile }: { profile: Profile }) {
     }
   }
 
-  // Esito di stasera di una PROPOSTA (visita in campo): upsert su
-  // proposal_verifications (unique su proposal_id,date), firmato dall'associazione.
-  // Restituisce true se salvato: la scheda si chiude da sola per tornare
-  // all'elenco/mappa. In caso di errore resta aperta, così si può riprovare.
-  async function saveVerification(pid: string, v: EntryValues): Promise<boolean> {
-    try {
-      if (!isActiveOrg) {
-        toast("Non hai diritti di scrittura in questo momento.");
-        return false;
-      }
-      const row = {
-        proposal_id: pid,
-        date: serviceKey,
-        org_id: myOrgId() || "",
-        found: v.found,
-        provided: v.provided,
-        requested: v.requested,
-        note: v.note,
-        extra: v.extra,
-        created_by: profile.id,
-      };
-      const { data, error } = await supabase()
-        .from("proposal_verifications")
-        .upsert(row, { onConflict: "proposal_id,date" })
-        .select()
-        .single();
-      if (error) throw error;
-      const rec = data as ProposalVerification;
-      setProposals((prev) =>
-        prev.map((p) =>
-          p.id === pid
-            ? { ...p, verifications: [...(p.verifications || []).filter((x) => x.date !== row.date), rec].sort((a, b) => a.date.localeCompare(b.date)) }
-            : p
-        )
-      );
-      toast("Verifica registrata, firmata " + (row.org_id ? orgName(row.org_id, orgs) : "-"));
-      return true;
-    } catch (e) {
-      toast("Errore nel salvataggio: " + (e instanceof Error ? e.message : "riprova"));
-      return false;
-    }
-  }
-
   // Report del giorno precedente (scaricabile), offerto nel popup di briefing
-  // quando l'associazione ha il turno stasera: righe di ieri (utenze + proposte
-  // non validate), stesso formato del report di coordinamento.
+  // quando l'associazione ha il turno stasera: righe di ieri, stesso formato
+  // del report di coordinamento.
   async function downloadBriefXlsx(): Promise<void> {
     if (!yLogs.length) {
       toast("Nessun esito registrato ieri da scaricare");
@@ -1043,7 +959,7 @@ export default function App({ profile }: { profile: Profile }) {
     }
     setBusyBriefXlsx(true);
     try {
-      const rows = allRecs([...users, ...suspendedUsers, ...deletedUsers], logs, proposals).filter((r) => r.date === yKey);
+      const rows = allRecs([...users, ...suspendedUsers, ...deletedUsers], logs).filter((r) => r.date === yKey);
       await downloadExcel(
         rows,
         orgs,
@@ -1200,235 +1116,6 @@ export default function App({ profile }: { profile: Profile }) {
     }
   }
 
-  // Correzione di nome/descrizione di una proposta già inserita (refusi):
-  // il Coordinamento su qualsiasi proposta, l'associazione su quelle che ha
-  // proposto (policy "proposals owner update" in 0009).
-  async function updateProposal(pid: string, patch: { name: string; description: string }) {
-    try {
-      const { data, error } = await supabase()
-        .from("proposals")
-        .update(patch)
-        .eq("id", pid)
-        .select("id");
-      if (error) throw error;
-      if (!data || data.length === 0) {
-        toast("Non puoi modificare questa proposta (permessi o proposta non più in attesa).");
-        return;
-      }
-      setProposals((prev) => prev.map((x) => (x.id === pid ? { ...x, ...patch } : x)));
-      toast("Proposta aggiornata");
-    } catch (e) {
-      toast("Errore nel salvataggio: " + (e instanceof Error ? e.message : "riprova"));
-    }
-  }
-
-  // Correzione di una visita già registrata su una proposta: il Coordinamento
-  // può correggere tutte le righe, l'associazione solo le proprie (già
-  // consentito dalla policy "verifs update"). La firma (org_id) non cambia.
-  async function updateVerification(v: ProposalVerification, vals: EntryValues) {
-    try {
-      if (!v.id) {
-        toast("Questa visita non è ancora sincronizzata: attendi il ricaricamento e riprova.");
-        return;
-      }
-      const patch = {
-        found: vals.found,
-        provided: vals.provided,
-        requested: vals.requested,
-        note: vals.note,
-        extra: vals.extra,
-      };
-      const { data, error } = await supabase()
-        .from("proposal_verifications")
-        .update(patch)
-        .eq("id", v.id)
-        .select("id");
-      if (error) throw error;
-      if (!data || data.length === 0) {
-        toast("Non puoi modificare questa visita (permessi).");
-        return;
-      }
-      setProposals((prev) =>
-        prev.map((p) =>
-          p.id === v.proposal_id
-            ? {
-                ...p,
-                verifications: (p.verifications || []).map((x) =>
-                  x.id === v.id ? { ...x, ...patch } : x
-                ),
-              }
-            : p
-        )
-      );
-      toast("Visita corretta");
-    } catch (e) {
-      toast("Errore nel salvataggio: " + (e instanceof Error ? e.message : "riprova"));
-    }
-  }
-
-  async function doPropose(v: { name: string; desc: string; entry: EntryValues }) {
-    if (!canWrite) {
-      toast("Non hai diritti di scrittura in questo momento.");
-      return;
-    }
-    if (!draftPos) return;
-    try {
-      const by = myOrgId();
-      const { data, error } = await supabase()
-        .from("proposals")
-        .insert({ name: v.name, description: v.desc, lat: draftPos.lat, lng: draftPos.lng, proposed_by: by })
-        .select("*, verifications:proposal_verifications(*)")
-        .single();
-      if (error) throw error;
-      let prop = data as Proposal;
-      prop = { ...prop, verifications: prop.verifications || [] };
-      if (!isAdmin) {
-        const { data: ver, error: ve } = await supabase()
-          .from("proposal_verifications")
-          .insert({
-            proposal_id: prop.id,
-            date: serviceKey,
-            org_id: by,
-            found: v.entry.found,
-            provided: v.entry.provided,
-            requested: v.entry.requested,
-            note: v.entry.note,
-            extra: v.entry.extra,
-            created_by: profile.id,
-          })
-          .select()
-          .single();
-        if (ve) throw ve;
-        prop = { ...prop, verifications: [...(prop.verifications || []), ver as ProposalVerification] };
-      }
-      setProposals((prev) => [prop, ...prev]);
-      setPlacing(false);
-      setDraftPos(null);
-      setTab("proposte");
-      setSelected({ kind: "prop", id: prop.id });
-      toast("Proposta inviata: resta sulla mappa fino al " + fmtDM(Date.now() + 7 * DAY));
-    } catch (e) {
-      toast("Errore nell'invio: " + (e instanceof Error ? e.message : "riprova"));
-    }
-  }
-
-
-  async function validate(p: Proposal) {
-    try {
-      const sb = supabase();
-      // Se il candidato non è già in una tappa, ne creiamo una colocata a lui.
-      let stopId = p.stop_id;
-      let createdNewStop = false;
-      if (!stopId) {
-        const { data: ns, error: se } = await sb
-          .from("stops")
-          .insert({
-            name: p.name,
-            lat: p.lat,
-            lng: p.lng,
-            status: "active",
-            note: "",
-            created_by: myOrgId(),
-          })
-          .select()
-          .single();
-        if (se) throw se;
-        stopId = ns.id;
-        setStops((prev) => [...prev, ns as Stop]);
-        createdNewStop = true;
-      }
-      const { data: nu, error } = await sb
-        .from("service_users")
-        .insert({
-          name: p.name,
-          description: p.description,
-          lat: p.lat,
-          lng: p.lng,
-          created_by_org: myOrg,
-          stop_id: stopId,
-          multiple: !!p.multiple,
-        })
-        .select()
-        .single();
-      if (error) throw error;
-      const newUser = nu as ServiceUser;
-      const { error: e2 } = await sb
-        .from("proposals")
-        .update({ status: "validated", validated_into: newUser.id, stop_id: stopId })
-        .eq("id", p.id);
-      if (e2) throw e2;
-      const vs = p.verifications || [];
-      if (vs.length) {
-        const { error: e3 } = await sb.from("daily_logs").upsert(
-          vs.map((v) => ({
-            user_id: newUser.id,
-            date: v.date,
-            org_id: v.org_id,
-            found: v.found,
-            provided: v.provided,
-            requested: v.requested,
-            note: v.note,
-            extra: v.extra,
-            stop_id: newUser.stop_id ?? null,
-          })),
-          { onConflict: "user_id,date" }
-        );
-        if (e3) throw e3;
-        setLogs((prev) => [
-          ...prev,
-          ...vs
-            .filter((v) => !prev.some((l) => l.user_id === newUser.id && l.date === v.date))
-            .map<DailyLog>((v) => ({
-              user_id: newUser.id,
-              date: v.date,
-              org_id: v.org_id,
-              found: v.found,
-              provided: v.provided,
-              requested: v.requested,
-              note: v.note,
-              extra: v.extra,
-              users_found: null,
-            })),
-        ]);
-      }
-      setUsers((prev) => [...prev, newUser]);
-      // La proposta viene eliminata: l'utente ora esiste in service_users.
-      setProposals((prev) => prev.filter((x) => x.id !== p.id));
-      // Se è stata creata una nuova tappa, apri il dettaglio della tappa per
-      // inserire i dettagli (es: note, gestori), non solo l'utente.
-      if (createdNewStop) {
-        setSelected({ kind: "stop", id: stopId! });
-      } else {
-        setSelected({ kind: "user", id: newUser.id });
-      }
-      setFocus({ lat: newUser.lat, lng: newUser.lng, n: Date.now() });
-      toast("Utente aggiunto all'elenco regolare");
-    } catch (e) {
-      toast("Errore nella validazione: " + (e instanceof Error ? e.message : "riprova"));
-    }
-  }
-
-  async function reject(p: Proposal) {
-    try {
-      // .select("id"): senza, con RLS un update a vuoto non dà errore ma 0 righe.
-      const { data, error } = await supabase()
-        .from("proposals")
-        .update({ status: "rejected" })
-        .eq("id", p.id)
-        .select("id");
-      if (error) throw error;
-      if (!data || data.length === 0) {
-        toast("Impossibile rifiutare la proposta: permessi insufficienti.");
-        return;
-      }
-      setProposals((prev) => prev.map((x) => (x.id === p.id ? { ...x, status: "rejected" } : x)));
-      setSelected(null);
-      toast("Proposta rimossa");
-    } catch (e) {
-      toast("Errore: " + (e instanceof Error ? e.message : "riprova"));
-    }
-  }
-
   // Validazione di una tappa proposta (solo coordinamento): diventa attiva e
   // gli utenti già collegati restano nell'elenco regolare.
   async function validateStop(st: Stop) {
@@ -1469,63 +1156,6 @@ export default function App({ profile }: { profile: Profile }) {
       toast("Tappa proposta rifiutata");
     } catch (e) {
       toast("Errore: " + errMsg(e));
-    }
-  }
-
-  // "Elimina" (solo coordinamento): soft-delete di una proposta da QUALUNQUE
-  // stato (in attesa, validata, rifiutata, scaduta o già sospesa). La togliamo
-  // da mappa ed elenchi marcandola suspended + status="rejected": così resta
-  // tracciata nel DB e sparisce dalla lista "in attesa" (che filtra le
-  // suspended). Rivedibile col flag "Eliminati" su mappa.
-  async function deleteProposalAdmin(pid: string) {
-    try {
-      // .select("id") ci dice quante righe ha toccato davvero l'UPDATE.
-      const { data, error } = await supabase()
-        .from("proposals")
-        .update({ status: "rejected", suspended: true, suspension_note: "eliminata dal coordinamento" })
-        .eq("id", pid)
-        .select("id");
-      if (error) throw error;
-      if (!data || data.length === 0) {
-        toast("Impossibile eliminare la proposta: permessi insufficienti.");
-        return;
-      }
-      setProposals((prev) =>
-        prev.map((x) =>
-          x.id === pid
-            ? { ...x, status: "rejected", suspended: true, suspension_note: "eliminata dal coordinamento" }
-            : x
-        )
-      );
-      setSelected(null);
-      setTab("proposte");
-      toast("Proposta eliminata: non sarà più visibile su mappa ed elenchi.");
-    } catch (e) {
-      toast("Errore nell'eliminazione: " + errMsg(e));
-    }
-  }
-
-  // Cancella definitivamente una proposta creata per errore (solo chi l'ha proposta)
-  async function deleteProposal(pid: string) {
-    try {
-      // .select() fa sì che PostgREST restituisca le righe eliminate: se la policy
-      // RLS blocca l'operazione, data è vuoto (0 righe) e la proposta resta nel DB.
-      const { data, error } = await supabase()
-        .from("proposals")
-        .delete()
-        .eq("id", pid)
-        .select("id");
-      if (error) throw error;
-      if (!data || data.length === 0) {
-        toast("Cancellazione non riuscita: permesso negato. Ricarica la pagina e riprova.");
-        return;
-      }
-      setProposals((prev) => prev.filter((x) => x.id !== pid));
-      setSelected(null);
-      setTab("proposte");
-      toast("Proposta cancellata");
-    } catch (e) {
-      toast("Errore nella cancellazione: " + (e instanceof Error ? e.message : "riprova"));
     }
   }
 
@@ -1598,7 +1228,7 @@ export default function App({ profile }: { profile: Profile }) {
 
   // Uscita dell'associazione in turno: apre il popup con le tre scelte.
   function openExit() {
-    const n = allRecs(users, logs, proposals).filter((r) => r.date === serviceKey).length;
+    const n = allRecs(users, logs).filter((r) => r.date === serviceKey).length;
     setExitCount(n);
     setExitError("");
     setExitOpen(true);
@@ -1607,7 +1237,7 @@ export default function App({ profile }: { profile: Profile }) {
   // Righe del report della serata corrente (esiti utenti + log di tappa).
   function outingReportInput() {
     return {
-      rows: allRecs([...users, ...suspendedUsers, ...deletedUsers], logs, proposals).filter((r) => r.date === serviceKey),
+      rows: allRecs([...users, ...suspendedUsers, ...deletedUsers], logs).filter((r) => r.date === serviceKey),
       stopLogsDay: stopLogs.filter((g) => g.date === serviceKey),
     };
   }
@@ -1683,7 +1313,6 @@ export default function App({ profile }: { profile: Profile }) {
       setSuspendedUsers([]);
       setDeletedUsers([]);
       setLogs([]);
-      setProposals([]);
       setPurgeLogs((prev) => [
         ...prev,
         {
@@ -1794,7 +1423,7 @@ export default function App({ profile }: { profile: Profile }) {
                 Crea tappa
               </button>
             )}
-            {canWrite && (
+            {isActiveOrg && (
               <button
                 className="btn btn-prop"
                 type="button"
@@ -1966,34 +1595,20 @@ export default function App({ profile }: { profile: Profile }) {
   }
 
   function propsTabHTML() {
-    // Note importanti riportate dalle associazioni (esiti degli utenti e visite ai candidati)
+    // Note importanti riportate dalle associazioni negli esiti degli utenti
     const everyUser = [...users, ...suspendedUsers, ...deletedUsers];
-    const noteRows = [
-      ...logs
-        .filter((l) => l.org_id && (l.note || "").trim())
-        .map((l) => ({
-          key: `l-${l.user_id}-${l.date}`,
-          org: l.org_id,
-          kind: "user" as const,
-          targetId: l.user_id,
-          user: everyUser.find((x) => x.id === l.user_id)?.name || "Utenza",
-          note: l.note,
-          date: l.date,
-        })),
-      ...proposals.flatMap((p) =>
-        (p.verifications || [])
-          .filter((vv) => vv.org_id && (vv.note || "").trim())
-          .map((vv) => ({
-            key: `v-${p.id}-${vv.date}`,
-            org: vv.org_id,
-            kind: "prop" as const,
-            targetId: p.id,
-            user: `${p.name} (candidato)`,
-            note: vv.note,
-            date: vv.date,
-          }))
-      ),
-    ].sort((a, b) => b.date.localeCompare(a.date));
+    const noteRows = logs
+      .filter((l) => l.org_id && (l.note || "").trim())
+      .map((l) => ({
+        key: `l-${l.user_id}-${l.date}`,
+        org: l.org_id,
+        kind: "user" as const,
+        targetId: l.user_id,
+        user: everyUser.find((x) => x.id === l.user_id)?.name || "Utenza",
+        note: l.note,
+        date: l.date,
+      }))
+      .sort((a, b) => b.date.localeCompare(a.date));
 
     return (
       <>
@@ -2149,19 +1764,18 @@ export default function App({ profile }: { profile: Profile }) {
         </div>
       );
     }
+    if (placing && creatingStop) {
+      // Coordinamento: in attesa del tocco sulla mappa per posizionare la tappa.
+      return (
+        <div className="stack" style={{ gap: 8, padding: 12 }}>
+          <p className="notice">Tocca la mappa nel punto in cui vuoi creare la tappa.</p>
+          <button className="btn btn-sm" type="button" onClick={cancelCreateStop}>
+            Annulla
+          </button>
+        </div>
+      );
+    }
     if (placing) {
-      if (isAdmin) {
-        // Coordinamento: invariato (può creare tappa o utente all'interno di una tappa)
-        return (
-          <ProposeForm
-            pos={draftPos}
-            isAdmin={isAdmin}
-            onCancel={cancelPropose}
-            onSubmit={doPropose}
-            onPlace={(lat, lng) => setDraftPos({ lat, lng })}
-          />
-        );
-      }
       // Associazione: popup "Proponi utente" che crea tappa in stops (stato pending)
       if (!draftPos) return null;
       return (
@@ -2258,9 +1872,6 @@ export default function App({ profile }: { profile: Profile }) {
       const s = stops.find((x) => x.id === selected.id);
       if (s) {
         const stopUsers = users.filter((u) => u.stop_id === s.id);
-        const stopProps = proposals.filter(
-          (p) => p.stop_id === s.id && p.status === "pending" && !p.suspended
-        );
         const stopInactive = [...suspendedUsers, ...deletedUsers].filter((u) => u.stop_id === s.id);
         const isServed = stopServed(s);
 
@@ -2284,7 +1895,6 @@ export default function App({ profile }: { profile: Profile }) {
               key={s.id}
               stop={s}
               users={stopUsers}
-              proposals={stopProps}
               orgs={orgs}
               isAdmin={isAdmin}
               canAddUser={isAdmin || isActiveOrg}
@@ -2299,7 +1909,6 @@ export default function App({ profile }: { profile: Profile }) {
               onRestore={() => restoreStop(s.id)}
               onDelete={() => deleteStop(s.id)}
               onOpenUser={(uid) => { select("user", uid, false); setReturnStopId(s.id); }}
-              onOpenProp={(pid) => { select("prop", pid, false); setReturnStopId(s.id); }}
               onEditChange={onStopEditChange}
               onAddUser={async (v) => {
                 if (!isAdmin && !isActiveOrg) {
@@ -2327,43 +1936,6 @@ export default function App({ profile }: { profile: Profile }) {
           </Popup>
         );
         }
-      } else if (selected.kind === "prop") {
-        // Ogni proposta cliccata (su mappa o da elenco) apre la scheda.
-        // Vecchie proposte (Proposal): gestite da PropDetail.
-        const p = proposals.find((x) => x.id === selected.id);
-        if (p) {
-          const propReadOnly = p.status !== "pending";
-          return (
-            <Popup title={p.name} onClose={backToStopOrClose}>
-            <PropDetail
-              p={p}
-              orgs={orgs}
-              isAdmin={isAdmin}
-              expired={daysLeft(p) <= 0}
-              canVerify={!propReadOnly && isActiveOrg}
-              verifyMsg={
-                duty
-                  ? `Fino alle ${SHIFT_SWITCH_HOUR}:00 scrivono solo il Coordinamento e l'associazione uscita ieri; da quell'ora tocca a ${duty.name}.`
-                  : "Stasera non c'è un'uscita in calendario."
-              }
-              onSaveVer={async (v) => {
-                // Dopo il salvataggio la scheda si chiude da sola (torna
-                // all'elenco/mappa); se fallisce resta aperta per riprovare.
-                if (await saveVerification(p.id, v)) back();
-              }}
-              onValidate={() => validate(p)}
-              onReject={() => reject(p)}
-              onDelete={!propReadOnly && isActiveOrg ? () => deleteProposal(p.id) : null}
-              canDelete={!propReadOnly && isActiveOrg && p.proposed_by === myOrg}
-              onDeleteAdmin={!propReadOnly && isAdmin ? () => deleteProposalAdmin(p.id) : null}
-              myOrg={myOrg}
-              readOnly={propReadOnly || !canWrite}
-              onUpdateProp={(patch) => updateProposal(p.id, patch)}
-              onUpdateVer={(v, vals) => updateVerification(v, vals)}
-            />
-            </Popup>
-          );
-        }        
       }
     }
     return (
@@ -2389,7 +1961,6 @@ export default function App({ profile }: { profile: Profile }) {
             // compariamo tutti nella scelta "Utente" (con lo stato tra parentesi).
             users={[...users, ...suspendedUsers, ...deletedUsers]}
             logs={logs}
-            proposals={proposals}
             stops={stops}
             stopLogs={stopLogs}
             rep={rep}
@@ -2400,7 +1971,6 @@ export default function App({ profile }: { profile: Profile }) {
             orgs={orgs}
             users={[...users, ...suspendedUsers, ...deletedUsers]}
             logs={logs}
-            proposals={proposals}
             stops={stops}
             stopLogs={stopLogs}
             myOrg={myOrg}
@@ -2616,7 +2186,13 @@ export default function App({ profile }: { profile: Profile }) {
                 </label>
               </div>
             )}
-            {placing && <div className="hint">Tocca la mappa per indicare dove dorme l&apos;utente.</div>}
+            {placing && (
+              <div className="hint">
+                {creatingStop
+                  ? "Tocca la mappa per posizionare la tappa."
+                  : "Tocca la mappa per indicare dove dorme l'utente."}
+              </div>
+            )}
             {legend}
           </>
         }
@@ -2747,10 +2323,7 @@ export default function App({ profile }: { profile: Profile }) {
                     .filter((l) => (l.note || "").trim())
                     .sort((a, b) => Number(b.found) - Number(a.found))
                     .map((l) => {
-                      const name =
-                        users.find((x) => x.id === l.user_id)?.name ||
-                        proposals.find((x) => x.id === l.user_id)?.name ||
-                        "Utenza";
+                      const name = users.find((x) => x.id === l.user_id)?.name || "Utenza";
                       return (
                         <li key={l.user_id}>
                           <div className="row" style={{ cursor: "default" }}>
@@ -2814,8 +2387,8 @@ export default function App({ profile }: { profile: Profile }) {
             </p>
             <div className="stack" style={{ gap: 6, fontSize: "0.9em" }}>
               <p style={{ margin: 0 }}>
-                <b>Verranno cancellati</b>: utenti (nickname, descrizione, posizione, note), esiti
-                serali, candidati e relative verifiche.
+                <b>Verranno cancellati</b>: utenti (nickname, descrizione, posizione, note) ed esiti
+                serali.
               </p>
               <p style={{ margin: 0 }}>
                 <b>Resteranno</b>: le tappe, i beni forniti per tappa e uno storico statistico
@@ -2895,9 +2468,3 @@ export default function App({ profile }: { profile: Profile }) {
     </div>
   );
 }
-
-
-
-
-
-

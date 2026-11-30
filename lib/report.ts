@@ -1,13 +1,12 @@
 // Calcolo del report e del CSV, ripreso dal prototipo.
 
-import type { DailyLog, Org, Proposal, ServiceUser, Stop, StopLog } from "@/lib/types";
+import type { DailyLog, Org, ServiceUser, Stop, StopLog } from "@/lib/types";
 import { orgName } from "@/lib/format";
 
 export interface Rec {
   date: string;
   org: string;
   uid: string;
-  pid?: string; // id della proposta, solo per le visite sulle proposte (non validate)
   name: string;
   found: boolean;
   users_found?: number; // numero effettivo di utenti trovati (per utenti multipli)
@@ -15,14 +14,13 @@ export interface Rec {
   requested: string;
   note: string;
   extra?: string; // "Note uscita"
-  stop?: string; // id tappa (per gli esiti utente: quella fissata al momento dell'esito)
-  prop: boolean;
+  stop?: string; // id tappa, fissata al momento dell'esito
   at: string;
 }
 
-export function allRecs(users: ServiceUser[], logs: DailyLog[], proposals: Proposal[]): Rec[] {
+export function allRecs(users: ServiceUser[], logs: DailyLog[]): Rec[] {
   const uname = (id: string) => users.find((u) => u.id === id)?.name || "(utente rimosso)";
-  const recs: Rec[] = logs.map((l) => ({
+  return logs.map((l) => ({
     date: l.date,
     org: l.org_id,
     uid: l.user_id,
@@ -35,31 +33,8 @@ export function allRecs(users: ServiceUser[], logs: DailyLog[], proposals: Propo
     extra: l.extra ?? "",
     // Esiti precedenti alla colonna stop_id: ricadiamo sulla tappa attuale dell'utente.
     stop: l.stop_id ?? users.find((u) => u.id === l.user_id)?.stop_id ?? "",
-    prop: false,
     at: l.created_at || l.date,
   }));
-  proposals
-    .filter((p) => p.status !== "validated")
-    .forEach((p) =>
-      (p.verifications || []).forEach((v) =>
-        recs.push({
-          date: v.date,
-          org: v.org_id,
-          uid: "",
-          pid: p.id,
-          name: p.name,
-          found: v.found,
-          provided: v.provided,
-          requested: v.requested,
-          note: v.note,
-          extra: v.extra ?? "",
-          stop: p.stop_id ?? "",
-          prop: true,
-          at: v.created_at || v.date,
-        })
-      )
-    );
-  return recs;
 }
 
 export function filterRange(recs: Rec[], from: string, to: string): Rec[] {
@@ -82,7 +57,6 @@ export const REPORT_HEAD = [
   "Richiesto",
   "Note importanti",
   "Note uscita",
-  "Proposta",
 ];
 
 // Tabella di esportazione: una riga per esito utente, raggruppata per giorno e
@@ -129,7 +103,6 @@ export function reportTable(
       r.requested,
       r.note,
       r.extra ?? "",
-      r.prop ? "sì" : "no",
     ]);
   });
   if (opts.extras) {
@@ -151,7 +124,6 @@ export function reportTable(
           "",
           "",
           "",
-          "no",
         ])
       );
     out.sort((a, b) => String(a[0]).localeCompare(String(b[0])));

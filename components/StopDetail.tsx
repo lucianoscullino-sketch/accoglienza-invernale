@@ -1,13 +1,12 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import type { Org, Proposal, ServiceUser, Stop, StopLog } from "@/lib/types";
+import type { Org, ServiceUser, Stop, StopLog } from "@/lib/types";
 import { orgName } from "@/lib/format";
 
 interface StopDetailProps {
   stop: Stop;
   users: ServiceUser[];
-  proposals: Proposal[];
   orgs: Org[];
   isAdmin: boolean;
   canAddUser: boolean;
@@ -24,7 +23,6 @@ interface StopDetailProps {
   onDelete: (note: string) => Promise<void>;
   onAddUser?: (values: { name: string; desc: string; multiple: boolean }) => Promise<void>;
   onOpenUser?: (userId: string) => void;
-  onOpenProp?: (propId: string) => void;
   onEditChange?: (editing: boolean) => void;
   onValidate?: () => Promise<void>;
 }
@@ -32,13 +30,11 @@ interface StopDetailProps {
 export default function StopDetail({
   stop,
   users,
-  proposals,
   orgs,
   isAdmin,
   canAddUser,
   myOrg,
   onOpenMap,
-  onOpenProp,
   goods = null,
   canEditGoods = false,
   onSaveGoods,
@@ -106,7 +102,7 @@ export default function StopDetail({
   const [addUserName, setAddUserName] = useState("");
   const [addUserDesc, setAddUserDesc] = useState("");
   const [addUserErr, setAddUserErr] = useState("");
-  const empty = users.length === 0 && proposals.length === 0;
+  const empty = users.length === 0;
   const canManage = isAdmin;
 
   async function doAddUser() {
@@ -323,20 +319,6 @@ export default function StopDetail({
             </ul>
           </>
         )}
-
-        <h4 className="pgtxt" style={{ margin: "12px 0 4px" }}>Candidati di questa tappa ({proposals.length})</h4>
-        {proposals.length > 0 ? (
-          <ul className="list" style={{ gap: 0 }}>
-            {proposals.map((p) => (
-              <li key={p.id} className="calrow" style={{ cursor: "pointer" }} onClick={() => onOpenProp?.(p.id)}>
-                <span className="caldate" style={{ fontSize: 16, fontWeight: 600, textDecoration: "underline", cursor: "pointer" }}>
-                  {p.name}
-                </span>
-                <span className="pgtxt">{p.description}</span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
 
         <div style={{ width: "100%" }}>
             {/* === CAMPO NOTE (in alto, larghezza piena) === */}

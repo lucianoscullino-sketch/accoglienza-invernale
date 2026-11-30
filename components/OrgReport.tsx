@@ -6,7 +6,7 @@
 // Include il riepilogo per tappa (esito tappa e beni forniti).
 
 import { useMemo, useState } from "react";
-import type { DailyLog, Org, Proposal, ServiceUser, Stop, StopLog } from "@/lib/types";
+import type { DailyLog, Org, ServiceUser, Stop, StopLog } from "@/lib/types";
 import { allRecs } from "@/lib/report";
 import { downloadExcel, reportFileName } from "@/lib/excel";
 import { fmtShort, orgName, today } from "@/lib/format";
@@ -16,7 +16,6 @@ export default function OrgReport({
   orgs,
   users,
   logs,
-  proposals,
   stops,
   stopLogs,
   myOrg,
@@ -24,7 +23,6 @@ export default function OrgReport({
   orgs: Org[];
   users: ServiceUser[];
   logs: DailyLog[];
-  proposals: Proposal[];
   stops: Stop[];
   stopLogs: StopLog[];
   myOrg: string;
@@ -34,10 +32,10 @@ export default function OrgReport({
 
   const mine = useMemo(
     () =>
-      allRecs(users, logs, proposals)
+      allRecs(users, logs)
         .filter((r) => r.org === myOrg)
         .sort((a, b) => b.date.localeCompare(a.date) || b.at.localeCompare(a.at)),
-    [users, logs, proposals, myOrg]
+    [users, logs, myOrg]
   );
 
   // Sere con esiti utente oppure con dati di tappa (esito o beni) firmati dall'associazione.

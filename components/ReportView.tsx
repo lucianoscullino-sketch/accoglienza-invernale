@@ -3,12 +3,10 @@
 // Tab "Report" (solo coordinamento): filtri e generazione del report (CSV o
 // Excel). Gli esiti non si mostrano a video: i filtri servono solo a scegliere
 // cosa includere nel report generato. Utenti attivi sempre; sospesi ed eliminati
-// solo se accesi i relativi flag; visite su proposte solo se acceso il flag
-// dedicato (spento di default); una singola proposta è selezionabile dal filtro
-// Utente anche se non valutata.
+// solo se accesi i relativi flag.
 
 import { useMemo, useRef, useState } from "react";
-import type { DailyLog, Org, Proposal, ServiceUser, Stop, StopLog } from "@/lib/types";
+import type { DailyLog, Org, ServiceUser, Stop, StopLog } from "@/lib/types";
 import { allRecs, csvOf, filterRange, reportTable } from "@/lib/report";
 import { downloadExcel, reportFileName } from "@/lib/excel";
 import { addDaysKey, today } from "@/lib/format";
@@ -18,7 +16,6 @@ export default function ReportView({
   orgs,
   users,
   logs,
-  proposals,
   stops,
   stopLogs,
   rep,
@@ -27,7 +24,6 @@ export default function ReportView({
   orgs: Org[];
   users: ServiceUser[];
   logs: DailyLog[];
-  proposals: Proposal[];
   stops: Stop[];
   stopLogs: StopLog[];
   rep: { from: string; to: string };
@@ -37,16 +33,14 @@ export default function ReportView({
   const [fallback, setFallback] = useState("");
   const [busyXlsx, setBusyXlsx] = useState(false);
   const boxRef = useRef<HTMLDivElement | null>(null);
-  // Filtri aggiuntivi sul periodo: giorno singolo, associazione, utente.
+  // Filtri aggiuntivi sul periodo: giorno singolo, associazione, tappa, utente.
   const [fDay, setFDay] = useState("");
   const [fOrg, setFOrg] = useState("");
   const [fStop, setFStop] = useState("");
   const [fUser, setFUser] = useState("");
-  // Due flag distinti per includere nel report gli utenti non attivi,
-  // più quello per le visite sulle proposte (spento di default).
+  // Flag distinti per includere nel report gli utenti non attivi.
   const [repIncSusp, setRepIncSusp] = useState(false);
   const [repIncDel, setRepIncDel] = useState(false);
-  const [repIncProp, setRepIncProp] = useState(false);
 
   const stOf = (u: ServiceUser) => (u.deleted ? "eliminato" : !u.active ? "sospeso" : "");
   // Nome visualizzato per ogni utenza: stato tra parentesi solo se non attiva.
@@ -57,8 +51,7 @@ export default function ReportView({
   }, [users]);
   const suspUsers = useMemo(() => users.filter((u) => !u.deleted && !u.active), [users]);
   const delUsers = useMemo(() => users.filter((u) => !!u.deleted), [users]);
-  // Utenze selezionabili e mostrata a tabella: attive sempre, non attive solo
-  // se il relativo flag è acceso.
+  // Utenze selezionabili: attive sempre, non attive solo se il relativo flag è acceso.
   const visibleUsers = useMemo(
     () =>
       users.filter(
@@ -71,9 +64,8 @@ export default function ReportView({
   );
   const visibleUid = useMemo(() => new Set(visibleUsers.map((u) => u.id)), [visibleUsers]);
 
-  // Filtro Tappe: gli esiti si legano alla tappa tramite l'utente (o la proposta)
-  // a cui appartengono. Con una tappa scelta, Utente e Proposte mostrano solo
-  // quelli di quella tappa.
+  // Filtro Tappe: gli esiti si legano alla tappa fissata al momento dell'esito.
+  // Con una tappa scelta, il filtro Utente mostra solo gli utenti di quella tappa.
   const stopsSorted = useMemo(
     () => [...stops].sort((a, b) => a.name.localeCompare(b.name)),
     [stops]
@@ -81,59 +73,35 @@ export default function ReportView({
   const stopLabel = (s: Stop) =>
     s.name + (s.status === "active" ? "" : s.status === "pending" ? " (in attesa)" : s.status === "suspended" ? " (sospesa)" : " (eliminata)");
   const userStop = useMemo(() => new Map(users.map((u) => [u.id, u.stop_id])), [users]);
-  const propStop = useMemo(() => new Map(proposals.map((p) => [p.id, p.stop_id])), [proposals]);
   const selectableUsers = useMemo(
     () => visibleUsers.filter((u) => !fStop || u.stop_id === fStop),
     [visibleUsers, fStop]
   );
 
-  const recs = useMemo(() => allRecs(users, logs, proposals), [users, logs, proposals]);
+  const recs = useMemo(() => allRecs(users, logs), [users, logs]);
   const ranged = useMemo(() => filterRange(recs, rep.from, rep.to), [recs, rep.from, rep.to]);
 
-  // Proposte non validate: primo gruppo "Seleziona proposta" se qualche visita
-  // rientra nel periodo, secondo gruppo tutte (anche quelle mai valutate:
-  // in quel caso il report esce vuoto).
-  const propVisits = useMemo(
-    () => new Set(ranged.filter((r) => r.pid).map((r) => r.pid as string)),
-    [ranged]
-  );
-  const propsAll = useMemo(
-    () => [...proposals].sort((a, b) => a.name.localeCompare(b.name)),
-    [proposals]
-  );
-  const propsInStop = useMemo(
-    () => propsAll.filter((p) => !fStop || p.stop_id === fStop),
-    [propsAll, fStop]
-  );
-  const propsAllOthers = useMemo(
-    () => propsInStop.filter((p) => !propVisits.has(p.id)),
-    [propsInStop, propVisits]
-  );
-
-  // Tipo di selezione corrente del filtro Utente: utenti regolari (plain uid),
-  // proposte non validate (prefisso "p:"). Spegnendo un flag, selezioni che
-  // non sono più visibili vengono annullate in automatico.
+  // Tipo di selezione corrente del filtro Utente. Spegnendo un flag, le
+  // selezioni che non sono più visibili vengono annullate in automatico.
   const kindOf = (id: string) => {
     const u = users.find((x) => x.id === id);
     if (!u) return "";
     return u.deleted ? "del" : !u.active ? "susp" : "active";
   };
 
-  // L'id di selezione di una proposta non validata ("p:<id>") bypasse il flag
-  // Proposte: il report di una proposta specifica è sempre disponibile.
-  const rows = useMemo(() => {
-    const fProp = fUser.startsWith("p:") ? fUser.slice(2) : "";
-    return ranged.filter(
-      (r) =>
-        (!fDay || r.date === fDay) &&
-        (!fOrg || r.org === fOrg) &&
-        (!fStop || r.stop === fStop) &&
-        (!fUser || (fProp ? r.pid === fProp : r.uid === fUser)) &&
-        (!r.uid || visibleUid.has(r.uid)) &&
-        (!r.prop || repIncProp || !!fProp)
-    );
-  }, [ranged, fDay, fOrg, fStop, fUser, visibleUid, repIncProp]);
-  const filtersOn = !!(fDay || fOrg || fStop || fUser || repIncSusp || repIncDel || repIncProp);
+  const rows = useMemo(
+    () =>
+      ranged.filter(
+        (r) =>
+          (!fDay || r.date === fDay) &&
+          (!fOrg || r.org === fOrg) &&
+          (!fStop || r.stop === fStop) &&
+          (!fUser || r.uid === fUser) &&
+          visibleUid.has(r.uid)
+      ),
+    [ranged, fDay, fOrg, fStop, fUser, visibleUid]
+  );
+  const filtersOn = !!(fDay || fOrg || fStop || fUser || repIncSusp || repIncDel);
 
   // Beni forniti alle tappe (log su base tappa), con gli stessi filtri di periodo,
   // giorno, associazione e tappa. Non dipendono dagli utenti: si sommano a parte.
@@ -150,13 +118,11 @@ export default function ReportView({
     [stopLogs, rep.from, rep.to, fDay, fOrg, fStop]
   );
 
-  // Righe che conterrà il report generato con i filtri attuali (il report non si
-  // mostra a video: qui serve solo per capire se i filtri danno qualcosa).
+  // Righe che conterrà il report generato con i filtri attuali.
   const exportCount = useMemo(
     () => reportTable(rows, orgs, stops, stopLogsF, { extras: !fUser }).length,
     [rows, orgs, stops, stopLogsF, fUser]
   );
-
 
   async function copyCsv() {
     const csv = csvOf(rows, orgs, stops, stopLogsF, { extras: !fUser });
@@ -269,13 +235,8 @@ export default function ReportView({
             onChange={(e) => {
               const v = e.target.value;
               setFStop(v);
-              // Se l'utente o la proposta scelti non sono in questa tappa, si annulla la selezione.
-              if (v && fUser) {
-                const ok = fUser.startsWith("p:")
-                  ? propStop.get(fUser.slice(2)) === v
-                  : userStop.get(fUser) === v;
-                if (!ok) setFUser("");
-              }
+              // Se l'utente scelto non è in questa tappa, si annulla la selezione.
+              if (v && fUser && userStop.get(fUser) !== v) setFUser("");
             }}
           >
             <option value="">Tutte le tappe</option>
@@ -292,38 +253,15 @@ export default function ReportView({
           </label>
           <select id="f-user" value={fUser} onChange={(e) => setFUser(e.target.value)}>
             <option value="">Tutti gli utenti</option>
-            <optgroup label="Utenti">
-              {selectableUsers.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {uidOf.get(u.id) || u.name}
-                </option>
-              ))}
-            </optgroup>
-            {!!propVisits.size && (!fStop || propsInStop.some((p) => propVisits.has(p.id))) && (
-              <optgroup label="Proposte con visite nel periodo">
-                {[...propVisits]
-                  .map((id) => propsAll.find((p) => p.id === id))
-                  .filter((p): p is Proposal => !!p && (!fStop || p.stop_id === fStop))
-                  .map((p) => (
-                    <option key={`p:${p.id}`} value={`p:${p.id}`}>
-                      {p.name} (proposta)
-                    </option>
-                  ))}
-              </optgroup>
-            )}
-            {!!propsAllOthers.length && (
-              <optgroup label="Altre proposte">
-                {propsAllOthers.map((p) => (
-                  <option key={`p:${p.id}`} value={`p:${p.id}`}>
-                    {p.name} (proposta)
-                  </option>
-                ))}
-              </optgroup>
-            )}
+            {selectableUsers.map((u) => (
+              <option key={u.id} value={u.id}>
+                {uidOf.get(u.id) || u.name}
+              </option>
+            ))}
           </select>
         </div>
-        {!!(suspUsers.length || delUsers.length || propsAll.length) && (
-          <div className="actions" style={{ padding: 0 }} role="group" aria-label="Includi nel report utenti non attivi e proposte">
+        {!!(suspUsers.length || delUsers.length) && (
+          <div className="actions" style={{ padding: 0 }} role="group" aria-label="Includi nel report gli utenti non attivi">
             {!!suspUsers.length && (
               <label className="mapflag">
                 <input
@@ -352,16 +290,6 @@ export default function ReportView({
                 <span>Eliminati ({delUsers.length})</span>
               </label>
             )}
-            {!!propsAll.length && (
-              <label className="mapflag">
-                <input
-                  type="checkbox"
-                  checked={repIncProp}
-                  onChange={(e) => setRepIncProp(e.target.checked)}
-                />
-                <span>Proposte ({propsAll.length})</span>
-              </label>
-            )}
           </div>
         )}
         {filtersOn ? (
@@ -375,7 +303,6 @@ export default function ReportView({
               setFUser("");
               setRepIncSusp(false);
               setRepIncDel(false);
-              setRepIncProp(false);
             }}
           >
             Azzera filtri
@@ -410,4 +337,3 @@ export default function ReportView({
     </div>
   );
 }
-
