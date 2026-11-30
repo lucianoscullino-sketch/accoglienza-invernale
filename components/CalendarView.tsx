@@ -11,15 +11,15 @@ import PanelHeader from "@/components/PanelHeader";
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-// Fine marzo dell'anno in corso (o del prossimo se siamo già oltre marzo)
-function endOfMarch(): Date {
-  const now = new Date();
-  const year = now.getMonth() >= 3 ? now.getFullYear() + 1 : now.getFullYear();
-  return new Date(year, 2, 31, 12, 0, 0); // mese 2 = marzo (0-indexed)
-}
+// Giorni da oggi (data di Roma) al 30 marzo, fine delle uscite: dell'anno in corso
+// o del prossimo se siamo già da aprile in poi. Almeno 28.
 function daysToEndOfMarch(): number {
-  const diff = endOfMarch().getTime() - new Date().getTime();
-  return Math.max(Math.ceil(diff / (1000 * 60 * 60 * 24)), 28);
+  const t = today();
+  const y = Number(t.slice(0, 4));
+  const m = Number(t.slice(5, 7));
+  const end = `${m >= 4 ? y + 1 : y}-03-31`;
+  const diff = (Date.parse(end + "T00:00:00Z") - Date.parse(t + "T00:00:00Z")) / 86400000;
+  return Math.max(diff + 1, 28);
 }
 
 export default function CalendarView({

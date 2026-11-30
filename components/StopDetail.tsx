@@ -102,7 +102,6 @@ export default function StopDetail({
   const [addUserName, setAddUserName] = useState("");
   const [addUserDesc, setAddUserDesc] = useState("");
   const [addUserErr, setAddUserErr] = useState("");
-  const empty = users.length === 0;
   const canManage = isAdmin;
 
   async function doAddUser() {
@@ -146,9 +145,17 @@ export default function StopDetail({
             Aggiungi utente
           </button>
         )}
-        {stop.status === "suspended" && empty && !confirm && !edit ? (
-          <button className="btn btn-sm btn-ok" type="button" disabled={busy === "rest"} onClick={() => onRestore().finally(() => setBusy(""))}>
-            {busy === "rest" ? "Ripristino…" : "Riattiva tappa"}
+        {canManage && (stop.status === "suspended" || stop.status === "deleted") && !confirm && !edit ? (
+          <button
+            className="btn btn-sm btn-ok"
+            type="button"
+            disabled={busy === "rest"}
+            onClick={() => {
+              setBusy("rest");
+              onRestore().finally(() => setBusy(""));
+            }}
+          >
+            {busy === "rest" ? "Ripristino…" : stop.status === "deleted" ? "Ripristina tappa" : "Riattiva tappa"}
           </button>
         ) : null}
       </div>
@@ -168,9 +175,11 @@ export default function StopDetail({
               {busy === "val" ? "Valido…" : "Valida tappa"}
             </button>
           )}
-          <button className="btn btn-sm btn-warning" type="button" disabled={busy === "susp" || busy === "del"} onClick={() => setConfirm(true)}>
-            Sospendi/Elimina tappa
-          </button>
+          {stop.status !== "deleted" && (
+            <button className="btn btn-sm btn-warning" type="button" disabled={busy === "susp" || busy === "del"} onClick={() => setConfirm(true)}>
+              {stop.status === "suspended" ? "Elimina tappa" : "Sospendi/Elimina tappa"}
+            </button>
+          )}
         </div>
       ) : null}
 
@@ -231,23 +240,24 @@ export default function StopDetail({
           ) : (
             <>
               <p className="notice">
-                {actionType === "susp"
-                  ? "Confermi di sospendere questa tappa? Gli utenti assegnati restano collegati."
-                  : "Confermi di eliminare questa tappa? Gli utenti assegnati restano collegati."}
-              </p>
+                {stop.status === "suspended"
+                  ? "Vuoi eliminare questa tappa? Gli utenti assegnati restano collegati."
+                  : "Vuoi sospendere o eliminare questa tappa? Gli utenti assegnati restano collegati."}              </p>
               <div className="actions" style={{ padding: 0 }}>
-                <button
-                  className="btn btn-danger btn-sm"
-                  type="button"
-                  disabled={busy === "susp"}
-                  onClick={() => {
-                    setBusy("susp");
-                    setActionType(null);
-                    onSuspend("Sospesa dal coordinamento").finally(() => { setBusy(""); setConfirm(false); });
-                  }}
-                >
-                  {busy === "susp" ? "Sospendo…" : "Sospendi"}
-                </button>
+                {stop.status !== "suspended" && (
+                  <button
+                    className="btn btn-danger btn-sm"
+                    type="button"
+                    disabled={busy === "susp"}
+                    onClick={() => {
+                      setBusy("susp");
+                      setActionType(null);
+                      onSuspend("Sospesa dal coordinamento").finally(() => { setBusy(""); setConfirm(false); });
+                    }}
+                  >
+                    {busy === "susp" ? "Sospendo…" : "Sospendi"}
+                  </button>
+                )}
                 <button
                   className="btn btn-danger btn-sm"
                   type="button"

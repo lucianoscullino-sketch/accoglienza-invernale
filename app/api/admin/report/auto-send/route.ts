@@ -8,26 +8,10 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase-admin";
 import type { DailyLog, Org, ServiceUser, Stop, StopLog } from "@/lib/types";import { allRecs } from "@/lib/report";
 import { buildExcelBlob, blobToBase64, reportFileName } from "@/lib/excel";
+import { SHIFT_SWITCH_HOUR, romeHour, serviceDayKey } from "@/lib/format";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
-
-const TZ = "Europe/Rome";
-const SHIFT_SWITCH_HOUR = 20;
-
-// Data (YYYY-MM-DD) del giorno di servizio aperto adesso, in ora di Roma.
-function serviceDayKeyRome(d: Date = new Date()): string {
-  return new Date(d.getTime() - SHIFT_SWITCH_HOUR * 3600 * 1000).toLocaleDateString("sv-SE", {
-    timeZone: TZ,
-  });
-}
-
-// Ora corrente (0-23) a Roma.
-function hourRome(d: Date = new Date()): number {
-  return Number(
-    new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", hour12: false }).format(d)
-  ) % 24;
-}
 
 export async function GET(req: Request) {
   // 1) Verifica segreto cron
@@ -59,7 +43,7 @@ export async function GET(req: Request) {
   //    giorno di servizio corrente. Senza ?date= vale anche il controllo dell'orario.
   const { searchParams } = new URL(req.url);
   const dateParam = searchParams.get("date");
-  const outingDate = dateParam || serviceDayKeyRome();
+  const outingDate = dateParam || serviceDayKey();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(outingDate)) {
     return NextResponse.json({ error: "Data non valida." }, { status: 400 });
   }
@@ -67,7 +51,7 @@ export async function GET(req: Request) {
   if (!dateParam) {
     const { data: st } = await admin.from("settings").select("*").eq("id", "main").maybeSingle();
     const autoHour = Number((st as { autoReportHour?: number } | null)?.autoReportHour ?? 16);
-    const h = hourRome();
+    const h = romeHour();
     if (h < autoHour || h >= SHIFT_SWITCH_HOUR) {
       return NextResponse.json({
         ok: true,

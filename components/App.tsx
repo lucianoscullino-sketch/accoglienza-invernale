@@ -31,7 +31,17 @@ import type {
   StopLog,
 } from "@/lib/types";
 import { effDutyId } from "@/lib/duty";
-import { ST_LABEL, addDaysKey, fmtDay, orgName, parseCal, today } from "@/lib/format";
+import {
+  SHIFT_SWITCH_HOUR,
+  ST_LABEL,
+  addDaysKey,
+  fmtDay,
+  orgName,
+  parseCal,
+  romeHour,
+  serviceDayKey,
+  today,
+} from "@/lib/format";
 import { openGoogleMaps } from "@/lib/maps";
 import { allRecs } from "@/lib/report";
 import { blobToBase64, buildExcelBlob, downloadExcel, reportFileName } from "@/lib/excel";
@@ -471,11 +481,7 @@ export default function App({ profile }: { profile: Profile }) {
   const yWithNotes = yLogs.filter((l) => (l.note || "").trim()).length;
   const myTurnToday = !!duty && duty.id === myOrg;
   
-  // Giorno di servizio: dalle 20:00 alle 20:00 del giorno dopo. Coincide con il cambio
-  // dei diritti di scrittura: a quell'ora tutte le tappe tornano "da servire".
-  const SHIFT_SWITCH_HOUR = 20;
-  const serviceDayKey = (d: Date = new Date()): string =>
-    new Date(d.getTime() - SHIFT_SWITCH_HOUR * 3600 * 1000).toLocaleDateString("sv-SE"); // YYYY-MM-DD
+  // Giorno di servizio (20:00-20:00, ora di Roma): vedi serviceDayKey in lib/format.
   // Data dell'uscita "aperta" ora: con questa si leggono e si salvano esiti
   const serviceKey = serviceDayKey();
 
@@ -729,8 +735,16 @@ export default function App({ profile }: { profile: Profile }) {
 
   async function restoreStop(sid: string) {
     try {
-      const { error } = await supabase().from("stops").update({ status: "active" }).eq("id", sid);
+      const { data, error } = await supabase()
+        .from("stops")
+        .update({ status: "active" })
+        .eq("id", sid)
+        .select("id");
       if (error) throw error;
+      if (!data || data.length === 0) {
+        toast("Impossibile riattivare la tappa: permessi insufficienti.");
+        return;
+      }
       setStops((prev) => prev.map((s) => (s.id === sid ? { ...s, status: "active" as const } : s)));
       setSelected(null);
       toast("Tappa riattivata");
@@ -1347,7 +1361,7 @@ export default function App({ profile }: { profile: Profile }) {
 
   // --- render: pannello ---
     function headHTML() {
-    const beforeSwitch = new Date().getHours() < SHIFT_SWITCH_HOUR;
+    const beforeSwitch = romeHour() < SHIFT_SWITCH_HOUR;
     const writerName = activeDuty ? activeDuty.name : "Solo Coordinamento";
     const tag = isActiveOrg ? (
       <span className="tag tag-me">Tocca a voi</span>
@@ -2166,7 +2180,7 @@ export default function App({ profile }: { profile: Profile }) {
                     checked={showStopProps}
                     onChange={(e) => setShowStopProps(e.target.checked)}
                   />
-                  <span>Tappe proposte</span>
+                  <span>Tappe da validare</span>
                 </label>
                 <label className="mapflag">
                   <input

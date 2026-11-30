@@ -2,8 +2,8 @@
 
 // Tab "Report" (solo coordinamento): filtri e generazione del report (CSV o
 // Excel). Gli esiti non si mostrano a video: i filtri servono solo a scegliere
-// cosa includere nel report generato. Utenti attivi sempre; sospesi ed eliminati
-// solo se accesi i relativi flag.
+// cosa includere nel report generato. Tappe attive sempre; in attesa, sospese ed
+// eliminate solo se accesi i relativi flag.
 
 import { useMemo, useRef, useState } from "react";
 import type { DailyLog, Org, ServiceUser, Stop, StopLog } from "@/lib/types";
@@ -38,9 +38,10 @@ export default function ReportView({
   const [fOrg, setFOrg] = useState("");
   const [fStop, setFStop] = useState("");
   const [fUser, setFUser] = useState("");
-  // Flag distinti per includere nel report gli utenti non attivi.
-  const [repIncSusp, setRepIncSusp] = useState(false);
-  const [repIncDel, setRepIncDel] = useState(false);
+  // Flag sulle tappe: per default il report esclude quelle in attesa, sospese ed eliminate.
+  const [repIncPend, setRepIncPend] = useState(false);
+  const [repIncSuspStop, setRepIncSuspStop] = useState(false);
+  const [repIncDelStop, setRepIncDelStop] = useState(false);
 
   const stOf = (u: ServiceUser) => (u.deleted ? "eliminato" : !u.active ? "sospeso" : "");
   // Nome visualizzato per ogni utenza: stato tra parentesi solo se non attiva.
@@ -49,45 +50,48 @@ export default function ReportView({
     users.forEach((u) => m.set(u.id, u.name + (stOf(u) ? ` (${stOf(u)})` : "")));
     return m;
   }, [users]);
-  const suspUsers = useMemo(() => users.filter((u) => !u.deleted && !u.active), [users]);
-  const delUsers = useMemo(() => users.filter((u) => !!u.deleted), [users]);
-  // Utenze selezionabili: attive sempre, non attive solo se il relativo flag è acceso.
-  const visibleUsers = useMemo(
+
+  // Una tappa è inclusa se è attiva (o se l'esito non ha tappa) oppure se è acceso il flag del suo stato.
+  const stopStatus = useMemo(() => new Map(stops.map((s) => [s.id, s.status])), [stops]);
+  const stopVisible = useMemo(
     () =>
-      users.filter(
-        (u) =>
-          (!u.deleted && u.active) ||
-          (repIncSusp && !u.deleted && !u.active) ||
-          (repIncDel && !!u.deleted)
-      ),
-    [users, repIncSusp, repIncDel]
+      (id?: string | null): boolean => {
+        const st = id ? stopStatus.get(id) : undefined;
+        if (!st || st === "active") return true;
+        if (st === "pending") return repIncPend;
+        if (st === "suspended") return repIncSuspStop;
+        return repIncDelStop;
+      },
+    [stopStatus, repIncPend, repIncSuspStop, repIncDelStop]
   );
-  const visibleUid = useMemo(() => new Set(visibleUsers.map((u) => u.id)), [visibleUsers]);
 
   // Filtro Tappe: gli esiti si legano alla tappa fissata al momento dell'esito.
   // Con una tappa scelta, il filtro Utente mostra solo gli utenti di quella tappa.
   const stopsSorted = useMemo(
-    () => [...stops].sort((a, b) => a.name.localeCompare(b.name)),
-    [stops]
+    () => [...stops].filter((s) => stopVisible(s.id)).sort((a, b) => a.name.localeCompare(b.name)),
+    [stops, stopVisible]
   );
   const stopLabel = (s: Stop) =>
     s.name + (s.status === "active" ? "" : s.status === "pending" ? " (in attesa)" : s.status === "suspended" ? " (sospesa)" : " (eliminata)");
   const userStop = useMemo(() => new Map(users.map((u) => [u.id, u.stop_id])), [users]);
   const selectableUsers = useMemo(
-    () => visibleUsers.filter((u) => !fStop || u.stop_id === fStop),
-    [visibleUsers, fStop]
+    () => users.filter((u) => (!fStop || u.stop_id === fStop) && stopVisible(u.stop_id)),
+    [users, fStop, stopVisible]
   );
 
   const recs = useMemo(() => allRecs(users, logs), [users, logs]);
   const ranged = useMemo(() => filterRange(recs, rep.from, rep.to), [recs, rep.from, rep.to]);
 
-  // Tipo di selezione corrente del filtro Utente. Spegnendo un flag, le
-  // selezioni che non sono più visibili vengono annullate in automatico.
-  const kindOf = (id: string) => {
-    const u = users.find((x) => x.id === id);
-    if (!u) return "";
-    return u.deleted ? "del" : !u.active ? "susp" : "active";
-  };
+  // Spegnendo un flag, la tappa (e l'utente) scelti che non sono più visibili si annullano.
+  function toggleStopFlag(status: "pending" | "suspended" | "deleted", on: boolean) {
+    if (status === "pending") setRepIncPend(on);
+    else if (status === "suspended") setRepIncSuspStop(on);
+    else setRepIncDelStop(on);
+    if (!on) {
+      if (fStop && stopStatus.get(fStop) === status) setFStop("");
+      if (fUser && stopStatus.get(userStop.get(fUser) ?? "") === status) setFUser("");
+    }
+  }
 
   const rows = useMemo(
     () =>
@@ -97,11 +101,11 @@ export default function ReportView({
           (!fOrg || r.org === fOrg) &&
           (!fStop || r.stop === fStop) &&
           (!fUser || r.uid === fUser) &&
-          visibleUid.has(r.uid)
+          stopVisible(r.stop)
       ),
-    [ranged, fDay, fOrg, fStop, fUser, visibleUid]
+    [ranged, fDay, fOrg, fStop, fUser, stopVisible]
   );
-  const filtersOn = !!(fDay || fOrg || fStop || fUser || repIncSusp || repIncDel);
+  const filtersOn = !!(fDay || fOrg || fStop || fUser || repIncPend || repIncSuspStop || repIncDelStop);
 
   // Beni forniti alle tappe (log su base tappa), con gli stessi filtri di periodo,
   // giorno, associazione e tappa. Non dipendono dagli utenti: si sommano a parte.
@@ -113,9 +117,10 @@ export default function ReportView({
           g.date <= rep.to &&
           (!fDay || g.date === fDay) &&
           (!fOrg || g.org_id === fOrg) &&
-          (!fStop || g.stop_id === fStop)
+          (!fStop || g.stop_id === fStop) &&
+          stopVisible(g.stop_id)
       ),
-    [stopLogs, rep.from, rep.to, fDay, fOrg, fStop]
+    [stopLogs, rep.from, rep.to, fDay, fOrg, fStop, stopVisible]
   );
 
   // Righe che conterrà il report generato con i filtri attuali.
@@ -247,6 +252,26 @@ export default function ReportView({
             ))}
           </select>
         </div>
+        <div className="actions" style={{ padding: 0 }} role="group" aria-label="Includi nel report le tappe non attive">
+          {(
+            [
+              { st: "pending", label: "Tappe da validare", on: repIncPend },
+              { st: "suspended", label: "Tappe sospese", on: repIncSuspStop },
+              { st: "deleted", label: "Tappe eliminate", on: repIncDelStop },
+            ] as const
+          ).map((f) => (
+            <label className="mapflag" key={f.st}>
+              <input
+                type="checkbox"
+                checked={f.on}
+                onChange={(e) => toggleStopFlag(f.st, e.target.checked)}
+              />
+              <span>
+                {f.label} ({stops.filter((s) => s.status === f.st).length})
+              </span>
+            </label>
+          ))}
+        </div>
         <div>
           <label className="lb" htmlFor="f-user">
             Utente
@@ -260,38 +285,6 @@ export default function ReportView({
             ))}
           </select>
         </div>
-        {!!(suspUsers.length || delUsers.length) && (
-          <div className="actions" style={{ padding: 0 }} role="group" aria-label="Includi nel report gli utenti non attivi">
-            {!!suspUsers.length && (
-              <label className="mapflag">
-                <input
-                  type="checkbox"
-                  checked={repIncSusp}
-                  onChange={(e) => {
-                    const v = e.target.checked;
-                    setRepIncSusp(v);
-                    if (!v && fUser && kindOf(fUser) === "susp") setFUser("");
-                  }}
-                />
-                <span>Sospesi ({suspUsers.length})</span>
-              </label>
-            )}
-            {!!delUsers.length && (
-              <label className="mapflag">
-                <input
-                  type="checkbox"
-                  checked={repIncDel}
-                  onChange={(e) => {
-                    const v = e.target.checked;
-                    setRepIncDel(v);
-                    if (!v && fUser && kindOf(fUser) === "del") setFUser("");
-                  }}
-                />
-                <span>Eliminati ({delUsers.length})</span>
-              </label>
-            )}
-          </div>
-        )}
         {filtersOn ? (
           <button
             className="btn btn-sm"
@@ -301,8 +294,9 @@ export default function ReportView({
               setFOrg("");
               setFStop("");
               setFUser("");
-              setRepIncSusp(false);
-              setRepIncDel(false);
+              setRepIncPend(false);
+              setRepIncSuspStop(false);
+              setRepIncDelStop(false);
             }}
           >
             Azzera filtri

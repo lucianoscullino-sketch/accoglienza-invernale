@@ -40,13 +40,30 @@ const pad = (n: number) => String(n).padStart(2, "0");
 const keyOf = (d: Date) =>
   `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
-export const today = () => keyOf(new Date());
+const TZ = "Europe/Rome";
 
-export const addDaysKey = (n: number) => {
-  const d = new Date();
-  d.setDate(d.getDate() + n);
-  return keyOf(d);
+// Data (YYYY-MM-DD) di un istante nel fuso di Roma, qualunque sia il fuso del dispositivo.
+export const romeKey = (d: Date = new Date()): string =>
+  d.toLocaleDateString("sv-SE", { timeZone: TZ });
+
+// Ora (0-23) di un istante a Roma.
+export const romeHour = (d: Date = new Date()): number =>
+  Number(new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", hour12: false }).format(d)) % 24;
+
+export const today = () => romeKey();
+
+// Somma giorni a una chiave data (di default oggi a Roma): aritmetica sul calendario, senza ora legale.
+export const addDaysKey = (n: number, from: string = today()): string => {
+  const d = new Date(from + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
 };
+
+// Giorno di servizio: dalle 20:00 alle 20:00 (ora di Roma). Coincide con il cambio
+// dei diritti di scrittura: a quell'ora tutte le tappe tornano "da servire".
+export const SHIFT_SWITCH_HOUR = 20;
+export const serviceDayKey = (d: Date = new Date()): string =>
+  romeHour(d) < SHIFT_SWITCH_HOUR ? addDaysKey(-1, romeKey(d)) : romeKey(d);
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -70,8 +87,7 @@ export const fmtShort = (k: string) =>
   );
 
 export const fmtTime = (iso: string) =>
-  new Date(iso).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
-
+  new Date(iso).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", timeZone: TZ });
 export const fmtDM = (ms: number | string) =>
   new Date(ms).toLocaleDateString("it-IT", { day: "numeric", month: "long" });
 
