@@ -258,7 +258,11 @@ export default function App({ profile }: { profile: Profile }) {
   // SSR): senza effect, per non innescare render a cascata.
   const [seenIds, setSeenIds] = useState<string[]>(() => seenNoticeIds());
   const [loading, setLoading] = useState(true);
+  // Errori bloccanti (dati essenziali) e avvisi non bloccanti (dati secondari).
   const [loadErr, setLoadErr] = useState("");
+  const [loadWarn, setLoadWarn] = useState<string[]>([]);
+  // Incrementato da "Riprova" per rieseguire il caricamento.
+  const [loadTick, setLoadTick] = useState(0);
   // Generazione scaricabile del report del giorno precedente (popup briefing).
   const [busyBriefXlsx, setBusyBriefXlsx] = useState(false);
   // Chiusura temporanea del popup per questa sessione (si resetta al refresh).
@@ -372,7 +376,8 @@ export default function App({ profile }: { profile: Profile }) {
   useEffect(() => {
     let dead = false;
     (async () => {
-      const problems: string[] = [];
+      const problems: string[] = []; // essenziali: bloccano il pannello
+      const warnings: string[] = []; // secondari: banner non bloccante
       try {
         const sb = supabase();
         const prPromise = sb.from("profiles").select("*").order("created_at", { ascending: true });
@@ -411,11 +416,11 @@ export default function App({ profile }: { profile: Profile }) {
         };
         if (o.error) problems.push(`associazioni: ${msg(o.error)}`);
         else setOrgs((o.data || []) as Org[]);
-        if (pr.error) problems.push(`profili: ${msg(pr.error)}`);
+        if (pr.error) warnings.push(`profili: ${msg(pr.error)}`);
         else setProfiles((pr.data || []) as Profile[]);
         if (u.error) problems.push(`utenti: ${msg(u.error)}`);
         else setUsers((u.data || []) as ServiceUser[]);
-        if (st.error) problems.push(`utenze sospese: ${msg(st.error)}`);
+        if (st.error) warnings.push(`utenze sospese: ${msg(st.error)}`);
         else {
           // Separiamo le sospese (reversibili) dalle eliminate (soft-delete).
           const inactive = (st.data || []) as ServiceUser[];
@@ -435,7 +440,10 @@ export default function App({ profile }: { profile: Profile }) {
         // e l'errore viene mostrato al solo coordinamento nel tab Comunicazioni.
         if (nt.error) setNoticesErr(msg(nt.error));
         else setNotices((nt.data || []) as Notice[]);
-        if (sl.error) console.error("stop_logs", sl.error);
+        if (sl.error) {
+          console.error("stop_logs", sl.error);
+          warnings.push(`log di tappa: ${msg(sl.error)}`);
+        }
         else setStopLogs((sl.data || []) as StopLog[]);
         if (pl.error) console.error("purge_log", pl.error);
         else setPurgeLogs((pl.data || []) as PurgeLog[]);
@@ -445,13 +453,22 @@ export default function App({ profile }: { profile: Profile }) {
       } finally {
         if (dead) return;
         if (problems.length) setLoadErr(problems.join(" · "));
+        if (warnings.length) setLoadWarn(warnings);
         setLoading(false);
       }
     })();
     return () => {
       dead = true;
     };
-  }, []);
+  }, [loadTick]);
+
+  // Rilancia il caricamento (pulsante "Riprova"). Lo stato si azzera qui e non nell'effect.
+  function retryLoad() {
+    setLoading(true);
+    setLoadErr("");
+    setLoadWarn([]);
+    setLoadTick((n) => n + 1);
+  }
 
   function toast(msg: string) {
     setToastMsg(msg);
@@ -1745,9 +1762,14 @@ export default function App({ profile }: { profile: Profile }) {
     if (loading) return <p className="notice">Caricamento dei dati…</p>;
     if (loadErr)
       return (
-        <p className="err">
-          Impossibile caricare i dati da Supabase: {loadErr}
-        </p>
+        <div className="stack">
+          <p className="err">
+            Impossibile caricare i dati essenziali da Supabase: {loadErr}
+          </p>
+          <button className="btn btn-primary" type="button" onClick={retryLoad}>
+            Riprova
+          </button>
+        </div>
       );
     if (placing && creatingStop && draftPos) {
       return (
@@ -2286,6 +2308,15 @@ export default function App({ profile }: { profile: Profile }) {
                 )}
               </div>
             ))}
+          </div>
+        )}
+        {!loading && !loadErr && loadWarn.length > 0 && (
+          <div className="notice" role="alert">
+            Alcuni dati non sono stati caricati ({loadWarn.join(" · ")}): l&apos;app funziona, ma
+            elenchi e report potrebbero essere incompleti.{" "}
+            <button className="linkbtn" type="button" onClick={retryLoad}>
+              Riprova
+            </button>
           </div>
         )}
         {panelBody()}
