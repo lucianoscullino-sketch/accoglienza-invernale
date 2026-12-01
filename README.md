@@ -1,7 +1,7 @@
 # Accoglienza invernale
 
 Web app per il coordinamento delle uscite serali di unità di strada verso persone senza dimora.
-Mappa degli utenti e delle tappe, registrazione degli esiti da parte dell'associazione in turno,
+Mappa delle tappe e degli utenti, registrazione degli esiti da parte dell'associazione in turno,
 calendario delle uscite, report Excel e invio automatico del report a fine turno.
 
 Stagione corrente: **2026-27** (uscite fino al 30 marzo 2027).
@@ -12,37 +12,43 @@ Stagione corrente: **2026-27** (uscite fino al 30 marzo 2027).
 - **Supabase**: autenticazione, database Postgres con RLS, `pg_cron` e `pg_net`
 - **Google Apps Script**: spedisce le email del report (nessuna password di casella sul server)
 - Libreria `xlsx` per i file Excel, generati nel browser e sul server
+- Mappa Leaflet con tile OpenStreetMap; nome della tappa suggerito da Nominatim (solo nel modulo delle associazioni)
 
 ## Ruoli
 
 | Ruolo | Cosa può fare |
 |---|---|
-| **Coordinamento** (`admin`) | Gestisce utenti, tappe, proposte, calendario, avvisi, account e report. Non fa uscite: non registra esiti serali. Può correggere i beni di una tappa. |
-| **Associazione** (`org`) | Vede mappa ed elenchi. Scrive solo se è l'associazione in turno nel giorno di servizio corrente. Vede il proprio report. |
+| **Coordinamento** (`admin`) | Gestisce tappe, utenti, calendario, avvisi, account e report. Crea direttamente tappe e utenti attivi, valida o rifiuta le tappe proposte dalle associazioni, sospende, elimina e ripristina. Non fa uscite, ma può registrare esiti utente e beni di tappa per allineare ciò che manca; non può segnare una tappa come servita o da servire. Non propone. |
+| **Associazione** (`org`) | Vede mappa ed elenchi. Scrive solo se è l'associazione in turno nel giorno di servizio corrente. Può proporre una nuova tappa con un primo utente (resta in attesa di validazione). Vede il proprio report. |
 
-La sicurezza reale è nelle policy RLS di Supabase: i controlli `canWrite` e `isActiveOrg` dell'app sono solo di comodo.
+La sicurezza reale è nelle policy RLS di Supabase: i controlli `canWriteOutings` e `isActiveOrg` dell'app sono solo di comodo.
 
 ## Giorno di servizio e turni
 
 - Il **giorno di servizio** va dalle **20:00 alle 20:00** (ora di Roma), non da mezzanotte.
-- Fino alle 20:00 scrivono il coordinamento e l'associazione uscita la sera prima; dalle 20:00 tocca a quella in turno stasera.
-- Il turno segue una regola fissa (giorni della settimana e sabati a rotazione, tabella `settings`) con eccezioni per data nel calendario.
+- Tutte le date e le ore dell'app usano il fuso **Europe/Rome**, qualunque sia il fuso del dispositivo (helper in `lib/format.ts`: `today`, `addDaysKey`, `serviceDayKey`, `romeHour`). Nel database lo stesso calcolo è la funzione `service_day()`.
+- Fino alle 20:00 scrivono il coordinamento e l'associazione uscita la sera prima; dalle 20:00 il coordinamento e quella in turno stasera.
+- Il turno segue una regola fissa (giorni della settimana e sabati a rotazione, tabella `settings`) con eccezioni per data nel calendario (`calendar_overrides`). La regola è in `lib/duty.ts`.
 - Alle 20:00 le tappe tornano "da servire" (vedi job `reset stato tappe`).
+- Le associazioni possono scrivere (esiti e log di tappa) solo sul giorno di servizio aperto; il coordinamento non ha limiti di data nelle policy.
 
 ## Funzioni principali
 
-- **Utenti e tappe**: ogni utente appartiene a una tappa. Gli utenti **multipli** (ad esempio famiglie) hanno il campo *Utenti trovati (N)*, salvato in `daily_logs.users_found`.
-- **Esito serale** (`daily_logs`): trovato o no, cosa è stato fornito, richiesto, note importanti, note uscita. Una riga per utente e giorno.
-- **Esito di tappa** (`stop_logs`): servita o no, sacchi a pelo, coperte. Una riga per tappa e giorno. `org_id` nullo = inserito dal coordinamento.
-- **Proposte**: le associazioni propongono nuove tappe (stato `pending`) che il coordinamento valida. Resta la gestione delle proposte utente storiche.
+- **Tappe**: stati `active`, `pending` (proposta da validare), `suspended`, `deleted`. Sospensione ed eliminazione sono reversibili: il coordinamento può riattivare o ripristinare una tappa dalla sua scheda. Sulla mappa e negli elenchi le tappe non attive compaiono solo con i relativi flag.
+- **Utenti**: ogni utente appartiene a una tappa. Gli utenti **multipli** (ad esempio famiglie) hanno il campo *Utenti trovati (N)*, salvato in `daily_logs.users_found`. Possono essere sospesi o eliminati (soft delete) e ripristinati.
+- **Esito serale** (`daily_logs`): trovato o no, cosa è stato fornito, richiesto, note importanti, note uscita. Una riga per utente e giorno. `org_id = 'admin'` indica una riga inserita dal coordinamento.
+  - Firma: un'associazione che salva firma sempre con la propria sigla, anche riprendendo in carico una riga del coordinamento. Il coordinamento, su una riga già esistente, mantiene la firma originale; sulle righe nuove firma "Coordinamento".
+- **Esito di tappa** (`stop_logs`): servita o no, sacchi a pelo, coperte. Una riga per tappa e giorno. `org_id` nullo = inserito dal coordinamento. Un'associazione può aggiornare anche i log inseriti dal coordinamento.
+- **Tappa servita**: lo stato deriva da `served_at` oppure dalla presenza di almeno un esito utente nella serata. Quando l'associazione in turno registra un esito utente, oppure salva beni (sacchi a pelo o coperte) cambiati e maggiori di zero, la tappa viene segnata come servita (`mark_stop_served` e `stop_logs.served`). L'associazione può riportarla a "da servire" (`reset_stop_served`). Le due funzioni sono riservate alle associazioni: il coordinamento non cambia lo stato di servizio della tappa.
+- **Proposte**: l'associazione in turno propone una tappa con un utente (modulo "Proponi utente"): la tappa nasce `pending` e il coordinamento la valida o la rifiuta nel tab *Tappe da validare*. Il coordinamento non propone: crea la tappa ("Crea tappa", subito attiva) e aggiunge gli utenti dalla scheda tappa.
 - **Avvisi**: messaggi del coordinamento mostrati nel briefing all'accesso.
-- **Fine stagione**: cancellazione dei dati personali (popup per il coordinamento dal 30 marzo 2027, job automatico il 30 aprile).
+- **Fine stagione**: cancellazione dei dati personali (utenti ed esiti serali) con conservazione dello storico statistico anonimo in `season_stats`; popup per il coordinamento dal 30 marzo 2027, job automatico il 30 aprile.
 
 ## Report
 
-- **Il tuo report** (associazioni): riepilogo della serata scelta (contatti, persone trovate, tappe, sacchi a pelo, coperte) e pulsante per scaricare l'Excel. Il dettaglio per tappa e utente è nel file.
-- **Report** (coordinamento): filtri per periodo, giorno, associazione, tappa, utente; includibili utenti sospesi, eliminati e proposte; esportazione CSV o Excel.
-- **Struttura del file Excel**: Data, Associazione, Tappa, Esito tappa, Sacchi a pelo, Coperte, Nickname, Trovato, Utenti trovati, Fornito, Richiesto, Note importanti, Note uscita, Proposta. Le celle ripetute (data, associazione, tappa e beni) sono unite per colonna e la larghezza è automatica. Esito tappa e beni compaiono una sola volta per tappa, così le somme non si duplicano.
+- **Il tuo report** (associazioni): riepilogo della serata scelta (contatti, persone trovate, tappe, sacchi a pelo, coperte) e pulsante per scaricare l'Excel. Il dettaglio per tappa e utente è nel file. Gli esiti firmati dal coordinamento non compaiono finché l'associazione non li riprende in carico.
+- **Report** (coordinamento): filtri per periodo, giorno, associazione (compresa la voce *Coordinamento*), tappa e utente; esportazione CSV o Excel. Il report esclude per default le tappe in attesa, sospese ed eliminate (con i loro esiti e beni): si includono con i tre flag sotto il filtro *Tappa*. Gli utenti sospesi o eliminati restano sempre inclusi, con lo stato tra parentesi nel menu.
+- **Struttura del file Excel** (13 colonne): Data, Associazione, Tappa, Esito tappa, Sacchi a pelo, Coperte, Nickname, Trovato, Utenti trovati, Fornito, Richiesto, Note importanti, Note uscita. Le celle ripetute (data, associazione, tappa e beni) sono unite per colonna e la larghezza è automatica. Esito tappa e beni compaiono una sola volta per tappa, così le somme non si duplicano.
 
 ### Invio del report a fine turno
 
@@ -54,9 +60,11 @@ Prova manuale di un invio: `/api/admin/report/auto-send?date=AAAA-MM-GG` con hea
 
 ## Database
 
-Tabelle principali: `profiles`, `organizations`, `service_users`, `daily_logs`, `stops`, `stop_logs`, `proposals`, `notices`, `settings`, `report_sends`, più le eccezioni del calendario.
+Tabelle principali: `profiles`, `organizations`, `service_users`, `daily_logs`, `stops`, `stop_logs`, `notices`, `settings`, `calendar_overrides`, `report_sends`, `season_stats`, `purge_log`.
 
-Modifiche recenti da avere applicate:
+Dal dicembre 2026 il concetto di *proposta utente* non esiste più: le tabelle `proposals` e `proposal_verifications` sono state eliminate e le proposte delle associazioni sono tappe `pending`. Le colonne `deleted_proposals` e `deleted_verifications` di `purge_log` restano (`NOT NULL`) e `purge_season_core` le scrive a 0.
+
+Le migrazioni delle versioni precedenti sono in `supabase/migrations`. Le modifiche di dicembre 2026 sono state eseguite a mano nell'editor SQL e questo è lo stato risultante:
 
 ```sql
 -- serata già inviata (usata dal job automatico)
@@ -73,6 +81,35 @@ alter table settings add column if not exists "autoReportHour" integer not null 
 
 -- beni di tappa inseribili anche dal coordinamento
 alter table stop_logs alter column org_id drop not null;
+
+-- eliminazione delle proposte (purge_season_core è già stata riscritta senza di esse)
+drop table if exists proposal_verifications;
+drop table if exists proposals;
+
+-- giorno di servizio aperto: dalle 20:00 alle 20:00 (ora di Roma)
+create or replace function public.service_day()
+returns date language sql stable as $$
+  select ((now() at time zone 'Europe/Rome') - interval '20 hours')::date
+$$;
+
+-- daily_logs: le associazioni scrivono solo sul giorno di servizio aperto e possono
+-- riprendere in carico le righe firmate 'admin'; l'admin non ha limiti
+alter policy "logs insert" on public.daily_logs
+  with check (is_admin() or (org_id = my_org() and date = public.service_day()));
+alter policy "logs update" on public.daily_logs
+  using (is_admin() or ((org_id = my_org() or org_id = 'admin') and date = public.service_day()))
+  with check (is_admin() or (org_id = my_org() and date = public.service_day()));
+
+-- stop_logs: stessa regola, più l'aggiornamento dei log del coordinamento (org_id nullo)
+alter policy "stop_logs insert" on public.stop_logs
+  with check (exists (select 1 from public.profiles p where p.id = auth.uid()
+    and (p.role = 'admin' or (p.org_id = stop_logs.org_id and stop_logs.date = public.service_day()))));
+alter policy "stop_logs update" on public.stop_logs
+  using (exists (select 1 from public.profiles p where p.id = auth.uid()
+    and (p.role = 'admin' or (stop_logs.date = public.service_day()
+      and (p.org_id = stop_logs.org_id or (p.org_id is not null and stop_logs.org_id is null))))))
+  with check (exists (select 1 from public.profiles p where p.id = auth.uid()
+    and (p.role = 'admin' or (p.org_id = stop_logs.org_id and stop_logs.date = public.service_day()))));
 ```
 
 ### Job `pg_cron`
@@ -104,6 +141,7 @@ Il segreto compare in chiaro in `cron.job.command`: l'accesso al database va ten
 
 `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`,
 `APPS_SCRIPT_URL`, `APPS_SCRIPT_TOKEN`, `CRON_SECRET`.
+Facoltative: `NEXT_PUBLIC_MAP_CENTER_LAT`, `NEXT_PUBLIC_MAP_CENTER_LNG`, `NEXT_PUBLIC_MAP_CENTER_ZOOM`.
 
 `vercel.json` è vuoto (`{}`): sul piano Hobby i cron di Vercel non possono girare ogni ora, quindi la schedulazione è su Supabase.
 
@@ -115,15 +153,20 @@ npm run dev      # sviluppo locale
 npm run build    # stesso controllo dei tipi di Vercel: da lanciare prima del push
 ```
 
-Il deploy parte dal push su Git. Salvare i file in locale non basta.
+Il deploy parte dal push su Git. Salvare i file in locale non basta: dopo il push va verificato lo stato del deploy su Vercel.
 
 ## Caricamento dati
 
 L'app legge `daily_logs` e `stop_logs` a blocchi da 1000 righe (`fetchAll`), perché Supabase non ne restituisce di più per richiesta.
 
+I dati essenziali (associazioni, utenti attivi, esiti, calendario, impostazioni, tappe) bloccano il pannello se il caricamento fallisce, con il pulsante *Riprova*. I dati secondari (profili, utenti sospesi o eliminati, log di tappa) mostrano un avviso non bloccante con *Riprova*; avvisi e registro di fine stagione falliscono in silenzio.
+
 ## Note e limiti noti
 
-- Le funzioni `mark_stop_served` e `reset_stop_served` e le policy di `stop_logs` non verificano il turno: lo fa solo l'app.
+- Le funzioni `mark_stop_served` e `reset_stop_served` verificano solo che chi chiama sia un'associazione (non l'admin), non il turno; anche le policy non verificano il turno: lo fa solo l'app. Le associazioni sono limitate al giorno di servizio aperto, il coordinamento no.
+- Il salvataggio di un esito utente fa tre scritture non atomiche (esito, `mark_stop_served`, log di tappa): se falliscono le ultime due l'esito resta salvato e la tappa no. Lo stesso vale per il salvataggio dei beni che segna la tappa servita.
 - `send_report` accetta il file dal client: controlla solo nome ed estensione.
 - Il report contiene dati riservati: va trattato come tale (non inoltrare, cancellare dopo l'uso).
-- `validate()` (validazione di una proposta) esegue più scritture non atomiche; da valutare una funzione RPC.
+- Il giorno di servizio dell'app è calcolato sull'orologio del dispositivo (corretto per il fuso, non per un orologio sbagliato); il database usa il proprio: con un orario molto errato il salvataggio viene rifiutato dalla RLS.
+- Un'associazione che riprende in carico una riga del coordinamento ne cambia la firma: l'ultimo autore resta solo in `created_by`.
+- Nel codice la proprietà `isProposal` dei pin e il tipo `"prop"` di `MapView` indicano le tappe `pending`; `lib/geocode.ts` non è più usato.

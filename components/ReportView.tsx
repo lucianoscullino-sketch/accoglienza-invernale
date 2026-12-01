@@ -116,7 +116,7 @@ export default function ReportView({
           g.date >= rep.from &&
           g.date <= rep.to &&
           (!fDay || g.date === fDay) &&
-          (!fOrg || g.org_id === fOrg) &&
+          (!fOrg || (fOrg === "admin" ? !g.org_id : g.org_id === fOrg)) &&
           (!fStop || g.stop_id === fStop) &&
           stopVisible(g.stop_id)
       ),
@@ -228,6 +228,7 @@ export default function ReportView({
                 {o.name}
               </option>
             ))}
+            <option value="admin">Coordinamento</option>
           </select>
         </div>
         <div>

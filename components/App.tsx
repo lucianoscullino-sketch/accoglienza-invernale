@@ -506,6 +506,8 @@ export default function App({ profile }: { profile: Profile }) {
   // Il coordinamento non fa uscite: non registra esiti serali.
   const activeDuty = dutyOrg(serviceKey);
   const isActiveOrg = !isAdmin && !!myOrg && activeDuty?.id === myOrg;
+  // Esiti utente: l'associazione in turno e il Coordinamento (per allineare ciò che manca).
+  const canWriteOutings = isAdmin || isActiveOrg;
 
   // Popup di briefing: si ripresenta a ogni refresh finché l'associazione ha
   // il turno stasera (riepilogo della sera prima), più eventuali avvisi del
@@ -826,8 +828,30 @@ export default function App({ profile }: { profile: Profile }) {
       toast("Non hai diritti di scrittura in questo momento.");
       return;
     }
-    const ok = await upsertStopLog(sid, v);
-    toast(ok ? "Beni della tappa registrati" : "Errore nel salvataggio dei beni della tappa");
+    // Consegnare dei beni implica essere stati alla tappa: se a salvare è l'associazione e i beni
+    // sono cambiati (e c'è almeno un bene), la tappa risulta servita. Un semplice "Salva" della
+    // nota, a beni invariati, non rimette la tappa tra le servite.
+    const prev = stopLogs.find((x) => x.stop_id === sid && x.date === serviceKey);
+    const changed =
+      (prev?.sacchi_a_pelo ?? 0) !== v.sacchi_a_pelo || (prev?.coperte ?? 0) !== v.coperte;
+    const delivered = !isAdmin && changed && (v.sacchi_a_pelo > 0 || v.coperte > 0);
+    const ok = await upsertStopLog(sid, delivered ? { ...v, served: true } : v);
+    if (!ok) {
+      toast("Errore nel salvataggio dei beni della tappa");
+      return;
+    }
+    if (delivered) {
+      const { error } = await supabase().rpc("mark_stop_served", { p_stop: sid });
+      if (error) {
+        console.error("mark_stop_served", error);
+        toast("Beni registrati, ma non sono riuscito a segnare la tappa come servita.");
+        return;
+      }
+      setStops((p) =>
+        p.map((s) => (s.id === sid ? { ...s, served_at: new Date().toISOString() } : s))
+      );
+    }
+    toast("Beni della tappa registrati");
   }
 
   // Tappa riportata da "Servito" a "Da servire" dall'associazione in uscita
@@ -1012,15 +1036,17 @@ export default function App({ profile }: { profile: Profile }) {
   // tornare all'elenco/mappa. In caso di errore resta aperta, così si può riprovare.
 
     async function saveUserLog(uid: string, v: EntryValues): Promise<boolean> {
-    if (!isActiveOrg) {
+    if (!canWriteOutings) {
       toast("Non hai diritti di scrittura in questo momento.");
       return false;
     }
     try {
+      // Esito già registrato stasera: resta la firma originale (l'associazione può ancora modificarlo).
+      const existing = logs.find((l) => l.user_id === uid && l.date === serviceKey);
       const row = {
         user_id: uid,
         date: serviceKey,
-        org_id: myOrgId() || "",
+        org_id: isAdmin ? existing?.org_id || "admin" : myOrgId() || "",
         found: v.found,
         users_found: v.found ? (v.users_found ?? 1) : 0,
         provided: v.provided,
@@ -1046,15 +1072,19 @@ export default function App({ profile }: { profile: Profile }) {
       // Qualsiasi esito registrato (trovato o no): la tappa risulta servita
       const u = users.find((x) => x.id === uid);
       if (u?.stop_id) {
-        const { error: e2 } = await supabase().rpc("mark_stop_served", { p_stop: u.stop_id });
-        if (!e2) {
-          setStops((prev) =>
-            prev.map((s) =>
-              s.id === u.stop_id ? { ...s, served_at: new Date().toISOString() } : s
-            )
-          );
-        } else {
-          console.error("mark_stop_served", e2);
+        // mark_stop_served è riservata alle associazioni: per il Coordinamento
+        // la tappa risulta servita dagli esiti registrati (vedi stopServed).
+        if (!isAdmin) {
+          const { error: e2 } = await supabase().rpc("mark_stop_served", { p_stop: u.stop_id });
+          if (!e2) {
+            setStops((prev) =>
+              prev.map((s) =>
+                s.id === u.stop_id ? { ...s, served_at: new Date().toISOString() } : s
+              )
+            );
+          } else {
+            console.error("mark_stop_served", e2);
+          }
         }
         // Lo stesso esito tappa va anche nel log su base tappa (storico).
         await upsertStopLog(u.stop_id, { served: true });
@@ -1379,7 +1409,7 @@ export default function App({ profile }: { profile: Profile }) {
   // --- render: pannello ---
     function headHTML() {
     const beforeSwitch = romeHour() < SHIFT_SWITCH_HOUR;
-    const writerName = activeDuty ? activeDuty.name : "Solo Coordinamento";
+    const writerName = activeDuty ? `${activeDuty.name} e Coordinamento` : "Solo Coordinamento";
     const tag = isActiveOrg ? (
       <span className="tag tag-me">Tocca a voi</span>
     ) : isAdmin ? (
@@ -1881,14 +1911,20 @@ export default function App({ profile }: { profile: Profile }) {
                 past={logs
                   .filter((l) => l.user_id === u.id && l.date !== serviceKey)
                   .sort((a, b) => b.date.localeCompare(a.date))}
-                canRecord={isActiveOrg}
+                canRecord={canWriteOutings}
                 canEditData={isAdmin || (isActiveOrg && !!myOrg && u.created_by_org === myOrg)}
                 myOrg={myOrg}
                 orgs={orgs}
                 readOnlyMsg={
-                  duty
-                    ? `Fino alle ${SHIFT_SWITCH_HOUR}:00 scrivono solo il Coordinamento e l'associazione uscita ieri; da quell'ora tocca a ${duty.name}.`
-                    : "Stasera non c'è un'uscita in calendario."
+                  romeHour() < SHIFT_SWITCH_HOUR
+                    ? activeDuty
+                      ? `Fino alle ${SHIFT_SWITCH_HOUR}:00 scrivono il Coordinamento e ${activeDuty.name} (uscita di ieri sera)${duty ? `; da quell'ora tocca a ${duty.name}` : ""}.`
+                      : duty
+                        ? `Dalle ${SHIFT_SWITCH_HOUR}:00 tocca a ${duty.name}; nel frattempo scrive solo il Coordinamento.`
+                        : "Stasera non c'è un'uscita in calendario."
+                    : activeDuty
+                      ? `Stasera scrivono il Coordinamento e ${activeDuty.name}.`
+                      : "Stasera non c'è un'uscita in calendario."
                 }
                 onSave={(v) => saveUserLog(u.id, v)}
                 onSaveUserData={async (patch) => {
