@@ -1,15 +1,20 @@
-// Invio del report di fine uscita tramite uno script Google Apps Script
-// (nessuna password della casella sul server: solo URL e codice segreto).
-// Il destinatario NON arriva dal client: lo decide lo script (proprietà REPORT_TO).
+// Invio del report di fine uscita (pulsante "Genera e invia report ed esci").
+// Il file NON arriva dal client: lo costruisce il server dai dati del database, per il
+// giorno di servizio aperto (ora di Roma). Il destinatario lo decide lo script Apps Script
+// (proprietà REPORT_TO), non il codice. Una serata già inviata si può reinviare:
+// la mail riporta "UPDATE" nell'oggetto.
 
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase-admin";
+import { emailOutingReport, loadOutingReport, outingIsEmpty } from "@/lib/report-send";
+import { serviceDayKey } from "@/lib/format";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
 
-const MAX_B64 = 4_000_000; // ~3 MB di file: il report è molto più piccolo
+// Un secondo invio entro questo intervallo (doppio clic) viene ignorato.
+const RESEND_GUARD_MS = 60_000;
 
 export async function POST(req: Request) {
   const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
@@ -17,9 +22,7 @@ export async function POST(req: Request) {
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  const scriptUrl = process.env.APPS_SCRIPT_URL;
-  const scriptToken = process.env.APPS_SCRIPT_TOKEN;
-  if (!url || !anon || !scriptUrl || !scriptToken) {
+  if (!url || !anon || !process.env.APPS_SCRIPT_URL || !process.env.APPS_SCRIPT_TOKEN) {
     return NextResponse.json({ error: "Invio report non configurato sul server." }, { status: 500 });
   }
 
@@ -37,66 +40,87 @@ export async function POST(req: Request) {
     .maybeSingle();
   if (!prof) return NextResponse.json({ error: "Utente non autorizzato." }, { status: 403 });
 
-  let body: { outingDate?: unknown; xlsxBase64?: unknown; filename?: unknown };
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Richiesta non valida." }, { status: 400 });
-  }
-  const outingDate = typeof body.outingDate === "string" ? body.outingDate : "";
-  const xlsxBase64 = typeof body.xlsxBase64 === "string" ? body.xlsxBase64 : "";
-  const filename = typeof body.filename === "string" ? body.filename : "";
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(outingDate) || !/^[\w\- .]{1,80}\.xlsx$/.test(filename) || !xlsxBase64 || xlsxBase64.length > MAX_B64) {
-    return NextResponse.json({ error: "Dati del report non validi." }, { status: 400 });
-  }
-
-  // Nome dell'associazione che invia (per l'oggetto e il testo della mail).
-  let orgLabel = prof.display_name || "coordinamento";
-  if (prof.org_id) {
-    const { data: o } = await sb.from("organizations").select("name").eq("id", prof.org_id).maybeSingle();
-    if (o?.name) orgLabel = o.name;
-  }
-
-  const r = await fetch(scriptUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    redirect: "follow",
-    body: JSON.stringify({
-      token: scriptToken,
-      filename,
-      xlsxBase64,
-      subject: `Report uscita accoglienza invernale ${outingDate}`,
-      body:
-        `In allegato il report dell'uscita del ${outingDate}, inviato da ${orgLabel}.\n\n` +
-        `Il file contiene dati riservati: non inoltrarlo e cancellalo dopo l'uso.`,
-    }),
-  });
-  const text = await r.text();
-  let out: { ok?: boolean; error?: string } = {};
-  try {
-    out = JSON.parse(text);
-  } catch {
-    /* risposta non JSON */
-  }
-  if (!r.ok || !out.ok) {
-    console.error("send-report", r.status, out.error || text.slice(0, 200));
-    return NextResponse.json({ error: "Invio non riuscito." }, { status: 502 });
-  }
-  // Segna la serata come già inviata: il job automatico la salta.
-  // Un errore qui non deve far fallire la risposta (la mail è già partita
-  // e un nuovo tentativo manderebbe il report due volte): si registra e basta.
   const admin = createAdminClient();
-  if (admin) {
-    const { error: rsErr } = await admin.from("report_sends").upsert(
-      {
-        outing_date: outingDate,
-        sent_by: prof.id,
-        org_id: prof.org_id ?? null,
-        sent_at: new Date().toISOString(),
-      },
-      { onConflict: "outing_date" }
+  if (!admin) return NextResponse.json({ error: "Client admin non disponibile." }, { status: 500 });
+
+  // La data la decide il server: sempre il giorno di servizio aperto.
+  const outingDate = serviceDayKey();
+
+  // Doppio clic: se la serata è stata inviata un attimo fa, non si rimanda.
+  const { data: prev } = await admin
+    .from("report_sends")
+    .select("sent_at")
+    .eq("outing_date", outingDate)
+    .maybeSingle();
+  if (prev && Date.now() - new Date(String(prev.sent_at)).getTime() < RESEND_GUARD_MS) {
+    return NextResponse.json({ ok: true, skipped: true, message: "Report appena inviato." });
+  }
+
+  // Dati dal database, non dal browser: includono anche gli allineamenti fatti dal Coordinamento.
+  const report = await loadOutingReport(admin, outingDate);
+  if (!report) return NextResponse.json({ error: "Errore nella lettura dei dati." }, { status: 500 });
+  if (outingIsEmpty(report)) {
+    return NextResponse.json(
+      { error: "Nessun esito registrato per questa serata: non c'è un report da inviare." },
+      { status: 409 }
     );
+  }
+
+  // Prima volta: si "prenota" la serata (così il report automatico non parte).
+  // Se esiste già, è un reinvio (UPDATE).
+  let isUpdate = !!prev;
+  let claimed = false;
+  if (!prev) {
+    const { error: claimErr } = await admin.from("report_sends").insert({
+      outing_date: outingDate,
+      sent_by: prof.id,
+      org_id: null,
+      sent_at: new Date().toISOString(),
+    });
+    if (claimErr) {
+      if (claimErr.code === "23505") {
+        isUpdate = true; // un altro invio l'ha appena registrata
+      } else {
+        console.error("report_sends", claimErr);
+        return NextResponse.json({ error: "Impossibile registrare l'invio." }, { status: 500 });
+      }
+    } else {
+      claimed = true;
+    }
+  }
+
+  // Nome dell'associazione che invia (per il testo della mail).
+  let who = prof.display_name || "coordinamento";
+  if (prof.org_id) {
+    const { data: o } = await admin.from("organizations").select("name").eq("id", prof.org_id).maybeSingle();
+    if (o?.name) who = o.name;
+  }
+
+  const sent = await emailOutingReport(report, {
+    update: isUpdate,
+    intro: isUpdate
+      ? `In allegato il report aggiornato dell'uscita del ${outingDate}, inviato da ${who}. ` +
+        `UPDATE: sostituisce il report già inviato per questa serata.`
+      : `In allegato il report dell'uscita del ${outingDate}, inviato da ${who}.`,
+  });
+
+  if (!sent.ok) {
+    // Se la prenotazione l'abbiamo fatta noi, la togliamo: il report automatico potrà riprovare.
+    if (claimed) await admin.from("report_sends").delete().eq("outing_date", outingDate);
+    return NextResponse.json({ error: sent.error }, { status: 502 });
+  }
+
+  // Reinvio: aggiorniamo autore e orario nel registro (un errore qui non fa fallire la risposta,
+  // la mail è già partita).
+  if (isUpdate) {
+    const { error: rsErr } = await admin
+      .from("report_sends")
+      .upsert(
+        { outing_date: outingDate, sent_by: prof.id, sent_at: new Date().toISOString() },
+        { onConflict: "outing_date" }
+      );
     if (rsErr) console.error("report_sends", rsErr);
   }
-  return NextResponse.json({ ok: true });
+
+  return NextResponse.json({ ok: true, update: isUpdate });
 }

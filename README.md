@@ -134,7 +134,7 @@ Il segreto compare in chiaro in `cron.job.command`: l'accesso al database va ten
 | Route | Chi | Scopo |
 |---|---|---|
 | `POST /api/admin/account` | solo coordinamento | crea account di associazioni e cambia l'email di accesso |
-| `POST /api/admin/account/send_report` | qualsiasi utente con profilo | invia il report della serata e la registra in `report_sends` |
+| `POST /api/admin/account/send_report` | qualsiasi utente con profilo | costruisce dal database il report del giorno di servizio aperto e lo invia; la serata si registra in `report_sends`, un reinvio ha "UPDATE" nell'oggetto |
 | `GET /api/admin/report/auto-send` | `CRON_SECRET` | invio automatico del report |
 
 ## Variabili d'ambiente (Vercel)
@@ -165,7 +165,7 @@ I dati essenziali (associazioni, utenti attivi, esiti, calendario, impostazioni,
 
 - Le funzioni `mark_stop_served` e `reset_stop_served` verificano solo che chi chiama sia un'associazione (non l'admin), non il turno; anche le policy non verificano il turno: lo fa solo l'app. Le associazioni sono limitate al giorno di servizio aperto, il coordinamento no.
 - Il salvataggio di un esito utente (`save_outing`) e quello dei beni di tappa (`save_stop_goods`) sono atomici: log, `mark_stop_served` e firma in una transazione, con data decisa dal database. Il ritorno a "da servire" (`reset_stop_served` più log) resta in due scritture separate.
-- `send_report` accetta il file dal client: controlla solo nome ed estensione.
+- `send_report` non controlla il turno: può inviare qualsiasi utente con profilo, sempre per il giorno di servizio aperto e con un file costruito dal server. Un secondo invio entro un minuto viene ignorato; oltre, è un reinvio con "UPDATE" nell'oggetto.
 - Il report contiene dati riservati: va trattato come tale (non inoltrare, cancellare dopo l'uso).
 - Per gli esiti utente la data del giorno di servizio è decisa dal database. Per i beni di tappa e per la visualizzazione resta calcolata sull'orologio del dispositivo (corretto per il fuso, non per un orologio sbagliato): con un orario molto errato il salvataggio dei beni viene rifiutato dalla RLS.
 - Un'associazione che riprende in carico una riga del coordinamento ne cambia la firma: l'ultimo autore resta solo in `created_by`.

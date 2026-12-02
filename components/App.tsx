@@ -44,7 +44,7 @@ import {
 } from "@/lib/format";
 import { openGoogleMaps } from "@/lib/maps";
 import { allRecs } from "@/lib/report";
-import { blobToBase64, buildExcelBlob, downloadExcel, reportFileName } from "@/lib/excel";
+import { downloadExcel, reportFileName } from "@/lib/excel";
 
 // Fine stagione: cancellazione dei dati personali degli utenti (solo coordinamento).
 // Le uscite terminano il 30 marzo 2027: da quel giorno compare il popup per il
@@ -1275,21 +1275,12 @@ export default function App({ profile }: { profile: Profile }) {
     setExitBusy(true);
     setExitError("");
     try {
-      const { rows, stopLogsDay } = outingReportInput();
-      const blob = await buildExcelBlob(rows, orgs, `Report ${fmtDay(serviceKey)}`, stops, stopLogsDay, {
-        extras: true,
-      });
       const { data: sess } = await supabase().auth.getSession();
       const jwt = sess.session?.access_token;
       if (!jwt) throw new Error("Sessione scaduta: rientra nell'app.");
       const res = await fetch("/api/admin/account/send_report", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${jwt}` },
-        body: JSON.stringify({
-          outingDate: serviceKey,
-          filename: reportFileName("report_accoglienza", serviceKey),
-          xlsxBase64: await blobToBase64(blob),
-        }),
+        headers: { Authorization: `Bearer ${jwt}` },
       });
       if (!res.ok) {
         const j = (await res.json().catch(() => ({}))) as { error?: string };

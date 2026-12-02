@@ -1,13 +1,12 @@
-// Invio automatico del report a fine turno (Vercel Cron).
+// Invio automatico del report a fine turno (job pg_cron su Supabase).
 // Protetto da CRON_SECRET: solo chi conosce il segreto può attivarlo.
 // - Giorno di servizio: dalle 20:00 alle 20:00 (ora di Roma), come nell'app.
 // - Parte solo tra "autoReportHour" (impostata dal coordinamento) e le 20:00.
-// - Se l'associazione ha già inviato il report (tabella report_sends) non rimanda.
+// - Se la serata risulta già inviata (tabella report_sends) non rimanda.
 
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase-admin";
-import type { DailyLog, Org, ServiceUser, Stop, StopLog } from "@/lib/types";import { allRecs } from "@/lib/report";
-import { buildExcelBlob, blobToBase64, reportFileName } from "@/lib/excel";
+import { emailOutingReport, loadOutingReport, outingIsEmpty } from "@/lib/report-send";
 import { SHIFT_SWITCH_HOUR, romeHour, serviceDayKey } from "@/lib/format";
 
 export const runtime = "nodejs";
@@ -24,12 +23,12 @@ export async function GET(req: Request) {
   }
 
   // 2) Variabili necessarie
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const scriptUrl = process.env.APPS_SCRIPT_URL;
-  const scriptToken = process.env.APPS_SCRIPT_TOKEN;
-
-  if (!url || !serviceKey || !scriptUrl || !scriptToken) {
+  if (
+    !process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    !process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    !process.env.APPS_SCRIPT_URL ||
+    !process.env.APPS_SCRIPT_TOKEN
+  ) {
     return NextResponse.json({ error: "Variabili d'ambiente non configurate." }, { status: 500 });
   }
 
@@ -78,30 +77,12 @@ export async function GET(req: Request) {
     });
   }
 
-  // 6) Leggi dati da Supabase (service role)
-    const [usersRes, logsRes, stopsRes, stopLogsRes, orgsRes] = await Promise.all([
-    admin.from("service_users").select("*"),
-    admin.from("daily_logs").select("*").eq("date", outingDate),
-    admin.from("stops").select("*"),
-    admin.from("stop_logs").select("*").eq("date", outingDate),
-    admin.from("organizations").select("*"),
-  ]);
-
-  if (usersRes.error || logsRes.error || stopsRes.error || stopLogsRes.error || orgsRes.error) {
+  // 6) Leggi i dati dal database
+  const report = await loadOutingReport(admin, outingDate);
+  if (!report) {
     return NextResponse.json({ error: "Errore nella lettura dei dati." }, { status: 500 });
   }
-
-  const users = (usersRes.data || []) as ServiceUser[];
-  const logs = (logsRes.data || []) as DailyLog[];
-  const stops = (stopsRes.data || []) as Stop[];
-  const stopLogs = (stopLogsRes.data || []) as StopLog[];
-  const orgs = (orgsRes.data || []) as Org[];
-
-  // 7) Costruisci righe del report
-  const recs = allRecs(users, logs).filter((r) => r.date === outingDate);
-  const stopLogsDay = stopLogs.filter((g) => g.date === outingDate);
-
-  if (recs.length === 0 && stopLogsDay.length === 0) {
+  if (outingIsEmpty(report)) {
     return NextResponse.json({
       ok: true,
       message: "Nessun dato per questa data.",
@@ -110,7 +91,7 @@ export async function GET(req: Request) {
     });
   }
 
-  // 8) "Prenota" l'invio: se un'altra esecuzione (o l'associazione) l'ha appena
+  // 7) "Prenota" l'invio: se un'altra esecuzione (o l'associazione) l'ha appena
   //    fatto, l'insert fallisce per chiave duplicata e non si manda due volte.
   const { error: claimErr } = await admin
     .from("report_sends")
@@ -129,57 +110,22 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Impossibile registrare l'invio." }, { status: 500 });
   }
 
-  // 9) Genera Excel e invia a Google Apps Script; se qualcosa fallisce,
-  //    si toglie la prenotazione così il prossimo giro può riprovare.
-  const release = async () => {
+  // 8) Genera l'Excel e invia; se qualcosa fallisce si toglie la prenotazione,
+  //    così il prossimo giro può riprovare.
+  const sent = await emailOutingReport(report, {
+    intro: `In allegato il report dell'uscita del ${outingDate}, inviato automaticamente.`,
+  });
+  if (!sent.ok) {
     await admin.from("report_sends").delete().eq("outing_date", outingDate);
-  };
-
-  try {
-    const blob = await buildExcelBlob(recs, orgs, `Report ${outingDate}`, stops, stopLogsDay, {
-      extras: true,
-    });
-    const xlsxBase64 = await blobToBase64(blob);
-    const filename = reportFileName("report_accoglienza", outingDate);
-
-    const r = await fetch(scriptUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      redirect: "follow",
-      body: JSON.stringify({
-        token: scriptToken,
-        filename,
-        xlsxBase64,
-        subject: `Report uscita accoglienza invernale ${outingDate}`,
-        body: `In allegato il report dell'uscita del ${outingDate}, inviato automaticamente.\n\nIl file contiene dati riservati: non inoltrarlo e cancellalo dopo l'uso.`,
-      }),
-    });
-
-    const text = await r.text();
-    let out: { ok?: boolean; error?: string } = {};
-    try {
-      out = JSON.parse(text);
-    } catch {
-      /* risposta non JSON */
-    }
-
-    if (!r.ok || !out.ok) {
-      console.error("auto-send-report", r.status, out.error || text.slice(0, 200));
-      await release();
-      return NextResponse.json({ error: "Invio al servizio email non riuscito." }, { status: 502 });
-    }
-
-    return NextResponse.json({
-      ok: true,
-      sent: true,
-      message: "Report inviato automaticamente.",
-      date: outingDate,
-      rows: recs.length,
-      filename,
-    });
-  } catch (e) {
-    console.error("auto-send-report", e);
-    await release();
-    return NextResponse.json({ error: "Invio non riuscito." }, { status: 500 });
+    return NextResponse.json({ error: sent.error }, { status: 502 });
   }
+
+  return NextResponse.json({
+    ok: true,
+    sent: true,
+    message: "Report inviato automaticamente.",
+    date: outingDate,
+    rows: sent.rows,
+    filename: sent.filename,
+  });
 }
