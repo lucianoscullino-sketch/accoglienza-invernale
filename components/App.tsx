@@ -828,30 +828,23 @@ export default function App({ profile }: { profile: Profile }) {
       toast("Non hai diritti di scrittura in questo momento.");
       return;
     }
-    // Consegnare dei beni implica essere stati alla tappa: se a salvare è l'associazione e i beni
-    // sono cambiati (e c'è almeno un bene), la tappa risulta servita. Un semplice "Salva" della
-    // nota, a beni invariati, non rimette la tappa tra le servite.
-    const prev = stopLogs.find((x) => x.stop_id === sid && x.date === serviceKey);
-    const changed =
-      (prev?.sacchi_a_pelo ?? 0) !== v.sacchi_a_pelo || (prev?.coperte ?? 0) !== v.coperte;
-    const delivered = !isAdmin && changed && (v.sacchi_a_pelo > 0 || v.coperte > 0);
-    const ok = await upsertStopLog(sid, delivered ? { ...v, served: true } : v);
-    if (!ok) {
-      toast("Errore nel salvataggio dei beni della tappa");
-      return;
+    try {
+      // Una sola chiamata: beni e, se l'associazione ha consegnato qualcosa di nuovo,
+      // stato "servita" si salvano in una transazione (funzione SQL save_stop_goods).
+      const { data, error } = await supabase().rpc("save_stop_goods", {
+        p_stop: sid,
+        p_sacchi: v.sacchi_a_pelo,
+        p_coperte: v.coperte,
+      });
+      if (error) throw error;
+      const res = data as { stop_log: StopLog; served_at: string | null };
+      const sl = res.stop_log;
+      setStopLogs((prev) => [...prev.filter((x) => !(x.stop_id === sl.stop_id && x.date === sl.date)), sl]);
+      setStops((prev) => prev.map((s) => (s.id === sl.stop_id ? { ...s, served_at: res.served_at } : s)));
+      toast("Beni della tappa registrati");
+    } catch (e) {
+      toast("Errore nel salvataggio dei beni della tappa: " + errMsg(e));
     }
-    if (delivered) {
-      const { error } = await supabase().rpc("mark_stop_served", { p_stop: sid });
-      if (error) {
-        console.error("mark_stop_served", error);
-        toast("Beni registrati, ma non sono riuscito a segnare la tappa come servita.");
-        return;
-      }
-      setStops((p) =>
-        p.map((s) => (s.id === sid ? { ...s, served_at: new Date().toISOString() } : s))
-      );
-    }
-    toast("Beni della tappa registrati");
   }
 
   // Tappa riportata da "Servito" a "Da servire" dall'associazione in uscita
@@ -1035,65 +1028,38 @@ export default function App({ profile }: { profile: Profile }) {
   // Restituisce true se salvato: in quel caso la scheda si chiude da sola per
   // tornare all'elenco/mappa. In caso di errore resta aperta, così si può riprovare.
 
-    async function saveUserLog(uid: string, v: EntryValues): Promise<boolean> {
+  async function saveUserLog(uid: string, v: EntryValues): Promise<boolean> {
     if (!canWriteOutings) {
       toast("Non hai diritti di scrittura in questo momento.");
       return false;
     }
     try {
-      // Esito già registrato stasera: resta la firma originale (l'associazione può ancora modificarlo).
-      const existing = logs.find((l) => l.user_id === uid && l.date === serviceKey);
-      const row = {
-        user_id: uid,
-        date: serviceKey,
-        org_id: isAdmin ? existing?.org_id || "admin" : myOrgId() || "",
-        found: v.found,
-        users_found: v.found ? (v.users_found ?? 1) : 0,
-        provided: v.provided,
-        requested: v.requested,
-        note: v.note,
-        extra: v.extra,
-        // Tappa dell'utente in questo momento: resta fissata nello storico.
-        stop_id: users.find((x) => x.id === uid)?.stop_id ?? null,
-        created_by: profile.id,
-      };
-      const { data, error } = await supabase()
-        .from("daily_logs")
-        .upsert(row, { onConflict: "user_id,date" })
-        .select()
-        .single();
+      // Una sola chiamata: esito, log di tappa e stato "servita" si salvano in una
+      // transazione (funzione SQL save_outing). Data e firma le decide il database.
+      const { data, error } = await supabase().rpc("save_outing", {
+        p_user: uid,
+        p_found: v.found,
+        p_users_found: v.found ? (v.users_found ?? 1) : 0,
+        p_provided: v.provided,
+        p_requested: v.requested,
+        p_note: v.note,
+        p_extra: v.extra,
+      });
       if (error) throw error;
-      const rec = data as DailyLog;
-      setLogs((prev) => [
-        ...prev.filter((l) => !(l.user_id === uid && l.date === row.date)),
-        rec,
-      ]);
-
-      // Qualsiasi esito registrato (trovato o no): la tappa risulta servita
-      const u = users.find((x) => x.id === uid);
-      if (u?.stop_id) {
-        // mark_stop_served è riservata alle associazioni: per il Coordinamento
-        // la tappa risulta servita dagli esiti registrati (vedi stopServed).
-        if (!isAdmin) {
-          const { error: e2 } = await supabase().rpc("mark_stop_served", { p_stop: u.stop_id });
-          if (!e2) {
-            setStops((prev) =>
-              prev.map((s) =>
-                s.id === u.stop_id ? { ...s, served_at: new Date().toISOString() } : s
-              )
-            );
-          } else {
-            console.error("mark_stop_served", e2);
-          }
+      const res = data as { log: DailyLog; stop_log: StopLog | null; served_at: string | null };
+      const rec = res.log;
+      setLogs((prev) => [...prev.filter((l) => !(l.user_id === uid && l.date === rec.date)), rec]);
+      const sl = res.stop_log;
+      if (sl) {
+        setStopLogs((prev) => [...prev.filter((x) => !(x.stop_id === sl.stop_id && x.date === sl.date)), sl]);
+        if (res.served_at) {
+          setStops((prev) => prev.map((s) => (s.id === sl.stop_id ? { ...s, served_at: res.served_at } : s)));
         }
-        // Lo stesso esito tappa va anche nel log su base tappa (storico).
-        await upsertStopLog(u.stop_id, { served: true });
       }
-
-      toast("Esito registrato, firmato " + (row.org_id ? orgName(row.org_id, orgs) : "-"));
+      toast("Esito registrato, firmato " + orgName(rec.org_id, orgs));
       return true;
     } catch (e) {
-      toast("Errore nel salvataggio: " + (e instanceof Error ? e.message : "riprova"));
+      toast("Errore nel salvataggio: " + errMsg(e));
       return false;
     }
   }

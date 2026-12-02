@@ -164,9 +164,9 @@ I dati essenziali (associazioni, utenti attivi, esiti, calendario, impostazioni,
 ## Note e limiti noti
 
 - Le funzioni `mark_stop_served` e `reset_stop_served` verificano solo che chi chiama sia un'associazione (non l'admin), non il turno; anche le policy non verificano il turno: lo fa solo l'app. Le associazioni sono limitate al giorno di servizio aperto, il coordinamento no.
-- Il salvataggio di un esito utente fa tre scritture non atomiche (esito, `mark_stop_served`, log di tappa): se falliscono le ultime due l'esito resta salvato e la tappa no. Lo stesso vale per il salvataggio dei beni che segna la tappa servita.
+- Il salvataggio di un esito utente (`save_outing`) e quello dei beni di tappa (`save_stop_goods`) sono atomici: log, `mark_stop_served` e firma in una transazione, con data decisa dal database. Il ritorno a "da servire" (`reset_stop_served` più log) resta in due scritture separate.
 - `send_report` accetta il file dal client: controlla solo nome ed estensione.
 - Il report contiene dati riservati: va trattato come tale (non inoltrare, cancellare dopo l'uso).
-- Il giorno di servizio dell'app è calcolato sull'orologio del dispositivo (corretto per il fuso, non per un orologio sbagliato); il database usa il proprio: con un orario molto errato il salvataggio viene rifiutato dalla RLS.
+- Per gli esiti utente la data del giorno di servizio è decisa dal database. Per i beni di tappa e per la visualizzazione resta calcolata sull'orologio del dispositivo (corretto per il fuso, non per un orologio sbagliato): con un orario molto errato il salvataggio dei beni viene rifiutato dalla RLS.
 - Un'associazione che riprende in carico una riga del coordinamento ne cambia la firma: l'ultimo autore resta solo in `created_by`.
 - Nel codice la proprietà `isProposal` dei pin e il tipo `"prop"` di `MapView` indicano le tappe `pending`; `lib/geocode.ts` non è più usato.
