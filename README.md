@@ -35,6 +35,7 @@ La sicurezza reale è nelle policy RLS di Supabase: i controlli `canWriteOutings
 ## Funzioni principali
 
 - **Tappe**: stati `active`, `pending` (proposta da validare), `suspended`, `deleted`. Sospensione ed eliminazione sono reversibili: il coordinamento può riattivare o ripristinare una tappa dalla sua scheda. Sulla mappa e negli elenchi le tappe non attive compaiono solo con i relativi flag.
+- **Promemoria "nessun riscontro"** (solo coordinamento): una tappa attiva con utenti che non ha avuto nessun utente trovato nelle ultime 7 sere visitate consecutive mostra l'etichetta *Nessun riscontro da N uscite* nell'elenco e nella scheda. Contano solo le sere con almeno un esito registrato; la serata aperta è esclusa. La soglia è la costante `NO_FIND_ALERT` in `App.tsx`. Il promemoria non sospende nulla: la decisione resta al coordinamento.
 - **Utenti**: ogni utente appartiene a una tappa. Gli utenti **multipli** (ad esempio famiglie) hanno il campo *Utenti trovati (N)*, salvato in `daily_logs.users_found`. Possono essere sospesi o eliminati (soft delete) e ripristinati.
 - **Esito serale** (`daily_logs`): trovato o no, cosa è stato fornito, richiesto, note importanti, note uscita. Una riga per utente e giorno. `org_id = 'admin'` indica una riga inserita dal coordinamento.
   - Firma: un'associazione che salva firma sempre con la propria sigla, anche riprendendo in carico una riga del coordinamento. Il coordinamento, su una riga già esistente, mantiene la firma originale; sulle righe nuove firma "Coordinamento".
@@ -52,7 +53,7 @@ La sicurezza reale è nelle policy RLS di Supabase: i controlli `canWriteOutings
 
 ### Invio del report a fine turno
 
-1. **Dall'associazione**: all'uscita dall'app (pulsante *Esci* o tasto Indietro) l'associazione in turno può scegliere *Genera e invia report ed esci*. La route `send_report` spedisce la mail e registra la serata in `report_sends`.
+1. **Dall'associazione**: all'uscita dall'app (pulsante *Esci* o tasto Indietro) l'associazione in turno può scegliere *Invia report ed esci*. La route `send_report` spedisce la mail e registra la serata in `report_sends`.
 2. **Automatico**: il job `auto-send-report-hourly` chiama ogni ora `/api/admin/report/auto-send`. La route invia solo tra l'ora `autoReportHour` (scelta dal coordinamento nel menu *Invio auto-report*, da 8 a 19) e le 20:00 di Roma, e solo se la serata non risulta già in `report_sends`. L'invio viene "prenotato" prima di spedire e rilasciato in caso di errore, così non partono due mail.
 3. Il destinatario è deciso dallo script Apps Script (proprietà `REPORT_TO`), non dal codice.
 

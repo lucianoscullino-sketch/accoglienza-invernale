@@ -12,6 +12,8 @@ interface StopDetailProps {
   canAddUser: boolean;
   myOrg: string | null;
   inactiveUsers?: ServiceUser[];
+  // Uscite consecutive senza utenti trovati (promemoria per il coordinamento, 0 = nessuno).
+  noFind?: number;
   onOpenMap: (lat: number, lng: number, label: string) => void;
   onSaveStop: (patch: { name: string; lat: number; lng: number; note: string }) => Promise<void>;
   // Beni forniti alla tappa nel giorno di servizio corrente (log su base tappa).
@@ -47,6 +49,7 @@ export default function StopDetail({
   onEditChange,
   onValidate,
   inactiveUsers = [],
+  noFind = 0,
 }: StopDetailProps) {
   const [busy, setBusy] = useState<"" | "susp" | "rest" | "del" | "save" | "add" | "val">("");
   const [confirm, setConfirm] = useState(false);
@@ -159,6 +162,13 @@ export default function StopDetail({
           </button>
         ) : null}
       </div>
+
+      {isAdmin && noFind > 0 ? (
+        <p className="notice" style={{ color: "#b45309" }}>
+          Nessun utente trovato in questa tappa nelle ultime {noFind} uscite visitate: valuta se
+          sospenderla o eliminarla da &quot;Gestisci tappa&quot;.
+        </p>
+      ) : null}
 
       {canManage && !confirm && !edit && manageOpen ? (
         <div className="stack" style={{ gap: 6, padding: 8, border: "1px solid var(--line)", borderRadius: 8, marginTop: 4 }}>

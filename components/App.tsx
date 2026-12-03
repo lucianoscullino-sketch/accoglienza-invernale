@@ -286,8 +286,8 @@ export default function App({ profile }: { profile: Profile }) {
   // Tappa scelta dall'elenco: resta evidenziata sulla mappa anche a popup chiuso.
   const [hlStop, setHlStop] = useState<string | null>(null);
   const [creatingStop, setCreatingStop] = useState(false);
-  // Uscita dell'associazione in turno: popup con tre scelte (genera il report ed
-  // esci / esci senza generare / resta).
+  // Uscita dell'associazione in turno: popup con tre scelte (invia il report ed
+  // esci / esci senza inviare / resta).
   const [exitOpen, setExitOpen] = useState(false);
   const [exitBusy, setExitBusy] = useState(false);
   // Avviso e cancellazione di fine stagione (solo coordinamento).
@@ -548,6 +548,39 @@ export default function App({ profile }: { profile: Profile }) {
   const canResetServed = isActiveOrg;
   // Tappe proposte dalle associazioni (stops con status "pending") da validare
   const pendingStops = stops.filter((st) => st.status === "pending");
+
+  // Promemoria per il coordinamento: tappe attive con utenti, senza nessun utente trovato
+  // nelle ultime NO_FIND_ALERT sere visitate consecutive. Le sere senza esiti non contano
+  // e la serata aperta non viene considerata (gli esiti arrivano ancora).
+  const NO_FIND_ALERT = 7;
+  const noFindCount = (() => {
+    const out = new Map<string, number>();
+    if (!isAdmin) return out;
+    const userStop = new Map<string, string | null>(
+      [...users, ...suspendedUsers, ...deletedUsers].map((u) => [u.id, u.stop_id] as [string, string | null])
+    );
+    const perStop = new Map<string, Map<string, boolean>>();
+    for (const l of logs) {
+      if (l.date >= serviceKey) continue;
+      const sid = l.stop_id ?? userStop.get(l.user_id);
+      if (!sid) continue;
+      const days = perStop.get(sid) ?? new Map<string, boolean>();
+      days.set(l.date, (days.get(l.date) ?? false) || l.found);
+      perStop.set(sid, days);
+    }
+    for (const s of stops) {
+      if (s.status !== "active" || !users.some((u) => u.stop_id === s.id)) continue;
+      const days = perStop.get(s.id);
+      if (!days) continue;
+      let n = 0;
+      for (const d of [...days.keys()].sort().reverse()) {
+        if (days.get(d)) break;
+        n++;
+      }
+      if (n >= NO_FIND_ALERT) out.set(s.id, n);
+    }
+    return out;
+  })();
 
   // Selezione evidenziata sulla mappa: la scheda aperta oppure la tappa evidenziata.
   const mapSelected: Selection | null = selected ?? (hlStop ? { kind: "stop", id: hlStop } : null);
@@ -1515,6 +1548,7 @@ export default function App({ profile }: { profile: Profile }) {
       desc: s.note || "",
       status: s.status,
       usersCount: users.filter((u) => u.stop_id === s.id).length,
+      noFind: noFindCount.get(s.id) ?? 0,
       // Solo le tappe attive hanno uno stato servita / da servire
       served: s.status === "active" && stopServed(s),
     }));
@@ -1560,6 +1594,9 @@ export default function App({ profile }: { profile: Profile }) {
                         ? "Sospesa"
                         : "Eliminata"}
                     {it.usersCount > 0 ? ` · ${it.usersCount} utenti` : " · vuota"}
+                    {it.noFind > 0 ? (
+                      <b style={{ color: "#b45309" }}>{` · nessun riscontro da ${it.noFind} uscite`}</b>
+                    ) : null}
                   </span>
                 </span>
               </button>
@@ -1929,6 +1966,7 @@ export default function App({ profile }: { profile: Profile }) {
               canAddUser={isAdmin || isActiveOrg}
               myOrg={myOrg}
               inactiveUsers={isAdmin ? stopInactive : []}
+              noFind={noFindCount.get(s.id) ?? 0}
               onOpenMap={(lat, lng, label) => openGoogleMaps(lat, lng, label)}
               onSaveStop={(patch) => saveStop(s.id, patch)}
               goods={stopLogs.find((x) => x.stop_id === s.id && x.date === serviceKey) ?? null}
@@ -2106,7 +2144,7 @@ export default function App({ profile }: { profile: Profile }) {
             {exitCount > 0 ? (
               <div className="stack" style={{ gap: 6 }}>
                 <p style={{ margin: 0, fontWeight: 700 }}>
-                  Vuoi generare il report dell&apos;uscita del {fmtDay(serviceKey)} prima di uscire?
+                  Vuoi inviare il report dell&apos;uscita del {fmtDay(serviceKey)} prima di uscire?
                 </p>
                 <p style={{ margin: 0, fontSize: "0.85em" }}>
                   Il report va inviato entro le ore {autoReportHour}:00. Se non lo invii tu, il sistema
@@ -2116,7 +2154,7 @@ export default function App({ profile }: { profile: Profile }) {
             ) : (
               <p className="notice">
                 Per l&apos;uscita del {fmtDay(serviceKey)} non risulta nessun esito registrato, quindi non
-                c&apos;è un report da generare.
+                c&apos;è un report da inviare.
               </p>
             )}
             {exitError ? (
@@ -2129,7 +2167,7 @@ export default function App({ profile }: { profile: Profile }) {
               {exitCount > 0 ? (
                 <>
                   <button className="btn btn-primary" type="button" onClick={sendReportAndExit} disabled={exitBusy}>
-                    {exitBusy ? "Invio il report…" : "Genera e invia report ed esci"}
+                    {exitBusy ? "Invio il report…" : "Invia report ed esci"}
                   </button>
                   {exitError ? (
                     <button className="btn" type="button" onClick={downloadOutingReport} disabled={exitBusy}>
@@ -2139,7 +2177,7 @@ export default function App({ profile }: { profile: Profile }) {
                 </>
               ) : null}
               <button className="btn" type="button" onClick={signOut} disabled={exitBusy}>
-                Esci senza generare
+                Esci senza inviare
               </button>
               <button className="btn" type="button" onClick={() => setExitOpen(false)} disabled={exitBusy}>
                 Resta nell&apos;app
