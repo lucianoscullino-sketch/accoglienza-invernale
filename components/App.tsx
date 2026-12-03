@@ -647,12 +647,12 @@ export default function App({ profile }: { profile: Profile }) {
             st: stopServed(s) ? ("done" as Status) : ("todo" as Status),
             name: s.name,
             tip: "tappa da validare",
-            isProposal: true,
+            isPending: true,
          }))
       : []),
     // Pin provvisorio durante il posizionamento (nuova tappa o proposta dell'associazione).
     ...(placing && draftPos
-      ? [{ kind: "draft" as const, id: "draft", lat: draftPos.lat, lng: draftPos.lng, st: "prop" as const, name: creatingStop ? "Nuova tappa" : "Nuova proposta" }]
+      ? [{ kind: "draft" as const, id: "draft", lat: draftPos.lat, lng: draftPos.lng, st: "todo" as const, name: creatingStop ? "Nuova tappa" : "Nuova proposta" }]
       : []),
   ];
 

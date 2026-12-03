@@ -170,4 +170,3 @@ I dati essenziali (associazioni, utenti attivi, esiti, calendario, impostazioni,
 - Il report contiene dati riservati: va trattato come tale (non inoltrare, cancellare dopo l'uso).
 - Per gli esiti utente la data del giorno di servizio è decisa dal database. Per i beni di tappa e per la visualizzazione resta calcolata sull'orologio del dispositivo (corretto per il fuso, non per un orologio sbagliato): con un orario molto errato il salvataggio dei beni viene rifiutato dalla RLS.
 - Un'associazione che riprende in carico una riga del coordinamento ne cambia la firma: l'ultimo autore resta solo in `created_by`.
-- Nel codice la proprietà `isProposal` dei pin e il tipo `"prop"` di `MapView` indicano le tappe `pending`; `lib/geocode.ts` non è più usato.

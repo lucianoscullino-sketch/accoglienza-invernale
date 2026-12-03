@@ -20,7 +20,6 @@ export const ST_LABEL: Record<string, string> = {
   todo: "Da servire",
   done: "Servito",
   missing: "Non trovato",
-  prop: "In attesa",
 };
 
 export const WD_IT = [

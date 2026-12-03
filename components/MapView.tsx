@@ -1,8 +1,10 @@
 "use client";
 
-// Mappa reale con Leaflet + OpenStreetMap, sostituisce lo SVG schematica del prototipo.
-// I marker sono pin colorati: arancio = da servire, verde = servito, grigio = non trovato,
-// viola tratteggiato = proposta. In modalità "proposta" un clic sulla mappa posiziona il nuovo utente.
+// Mappa reale con Leaflet + OpenStreetMap.
+// I marker sono pin colorati: rosso = da servire, verde = servita, grigio = vuota,
+// ambra = sospesa, grigio scuro con X = eliminata, bianco con contorno viola tratteggiato =
+// tappa in attesa di validazione. In modalità "posizionamento" un clic sulla mappa
+// sposta il pin provvisorio (nuova tappa o proposta dell'associazione).
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Map as LeafletMap, LayerGroup, Marker } from "leaflet";
@@ -12,26 +14,24 @@ import "leaflet/dist/leaflet.css";
 type LeafletModule = typeof import("leaflet");
 
 export interface MapItem {
-  kind: "user" | "prop" | "stop" | "draft";
+  kind: "user" | "stop" | "draft";
   id: string;
   lat: number;
   lng: number;
-  st: Status | "prop";
+  st: Status;
   name: string;
-  ver?: "ok" | "no" | "none";
   tip?: string;
-  // Utente sospeso o eliminato mostrato con il flag del coordinamento:
+  // Tappa sospesa o eliminata mostrata con il flag del coordinamento:
   // pin con glifo e stile propri (barra diagonale / X).
   inactive?: "susp" | "del";
-  // Tappa di appartenenza (solo per utenti/proposte): usata per raggruppare
-  // visivamente i pin dentro la tappa.
+  // Tappa di appartenenza (solo per gli utenti).
   stop_id?: string | null;
-  // Se true, la tappa è una proposta di nuova tappa (pin viola tratteggiato)
-  isProposal?: boolean;
+  // Se true, la tappa è in attesa di validazione (pin bianco con contorno viola tratteggiato)
+  isPending?: boolean;
 }
 
 export interface Selection {
-  kind: "user" | "prop" | "stop";
+  kind: "user" | "stop";
   id: string;
 }
 
@@ -39,77 +39,9 @@ const CENTER_LAT = Number(process.env.NEXT_PUBLIC_MAP_CENTER_LAT ?? 44.6475);
 const CENTER_LNG = Number(process.env.NEXT_PUBLIC_MAP_CENTER_LNG ?? 10.924);
 const CENTER_ZOOM = Number(process.env.NEXT_PUBLIC_MAP_CENTER_ZOOM ?? 14);
 
-const PIN = "M0 0C-5 -9 -17 -15 -17 -27a17 17 0 1 1 34 0C17 -15 5 -9 0 0Z";
-const CHK = '<path class="mk-g" d="M-6.5 -27l4.5 5 9 -11"/>';
-const DASH = '<path class="mk-g" d="M-6 -27H6"/>';
-// Glifi per utenze sospese (barra diagonale) ed eliminate (X): ben
-// distinti dal check e dalla barra orizzontale del "non trovato".
-const SLASH = '<path class="mk-g" d="M-7 -21L7 -33"/>';
-const CROSS = '<path class="mk-g" d="M-6 -22L6 -33M6 -22L-6 -33"/>';
-
 function esc(s: string) {
   return String(s ?? "").replace(/[&<>"]/g, (c) =>
     c === "&" ? "&amp;" : c === "<" ? "&lt;" : c === ">" ? "&gt;" : "&quot;"
-  );
-}
-
-function pinHtml(it: MapItem, sel: boolean) {
-  let glyph: string;
-  if (it.inactive === "susp") glyph = SLASH;
-  else if (it.inactive === "del") glyph = CROSS;
-  else if (it.st === "done") glyph = CHK;
-  else if (it.st === "missing") glyph = DASH;
-  else if (it.kind === "stop")
-    glyph =
-      '<text class="mk-t" y="-21.5" text-anchor="middle">' +
-      esc((it.name || "?").trim().charAt(0).toUpperCase()) +
-      "</text>";
-  else
-    glyph =
-      '<text class="mk-t" y="-21.5" text-anchor="middle">' +
-      esc(
-        it.kind === "prop" || it.kind === "draft"
-          ? "?"
-          : (it.name || "?").trim().charAt(0).toUpperCase()
-      ) +
-      "</text>";
-  let badge = "";
-  if (it.ver) {
-    const b =
-      it.ver === "ok"
-        ? '<path class="mk-gb" d="M9.5 -40l2.5 3 5 -6"/>'
-        : it.ver === "no"
-          ? '<path class="mk-gb" d="M9 -40H18"/>'
-          : '<text class="mk-tb" x="13.5" y="-36.2" text-anchor="middle">?</text>';
-    badge = '<circle class="mk-b" cx="13.5" cy="-40" r="8.5"/>' + b;
-  }
-  // Le proposte usano un pin ancora più piccolo per non coprire gli utenti ordinari
-  const small = it.kind === "prop" || it.kind === "draft";
-  const isStop = it.kind === "stop";
-  const w = small ? 28 : 46;
-  const h = small ? 30 : 48;
-  return (
-    '<svg width="' +
-    w +
-    '" height="' +
-    h +
-    '" viewBox="-18 -46 46 48" aria-hidden="true">' +
-    '<g class="mk st-' +
-    it.st +
-    (it.inactive ? " in-" + it.inactive : "") +
-    (it.kind === "prop" || it.kind === "draft" ? " pr" : "") +
-    (isStop ? " stp" : "") +
-    (sel ? " sel" : "") +
-    '"><title>' +
-    esc(it.name) +
-    (it.tip ? " (" + esc(it.tip) + ")" : "") +
-    "</title>" +
-    '<ellipse class="mk-s" rx="6" ry="2.6"/><path class="mk-c" d="' +
-    PIN +
-    '"/>' +
-    glyph +
-    badge +
-    "</g></svg>"
   );
 }
 
@@ -128,9 +60,9 @@ export default function MapView({
   selected: Selection | null;
   placing: boolean;
   focusTo: { lat: number; lng: number; n: number } | null;
-  onSelect: (kind: "user" | "prop" | "stop", id: string, fromMap: boolean) => void;
+  onSelect: (kind: "user" | "stop", id: string, fromMap: boolean) => void;
   onPlace: (lat: number, lng: number) => void;
-  onMove?: (kind: "user" | "prop" | "stop", id: string, lat: number, lng: number) => void;
+  onMove?: (kind: "user" | "stop", id: string, lat: number, lng: number) => void;
   // Id dell'elemento attualmente trascinabile (solo in fase di creazione/modifica).
   // Se omesso o null, nessun pin è trascinabile.
   draggableId?: string | null;
@@ -179,7 +111,7 @@ export default function MapView({
       mapRef.current = null;
       lgRef.current = null;
       Lref.current = null;
-	  fittedRef.current = false;
+      fittedRef.current = false;
     };
   }, []);
 
@@ -194,17 +126,16 @@ export default function MapView({
     );
     sorted.forEach((it) => {
       const sel = !!selected && selected.kind === it.kind && selected.id === it.id;
-      const small = it.kind === "prop" || it.kind === "draft";
-      // Le tappe hanno un pin grande e visibile anche se vuote.
       // iconAnchor punta in basso al centro (spigolo del palloncino): così,
       // anche cambiando zoom, il punto che resta fermo sulla mappa è la punta
       // del pin, non il centro dell'icona.
       const isDraggable = it.id === myDraggableIdRef.current;
-      // Pin a goccia con bordo bianco e interno colorato per stato
-      // (suggerimento utente): iconSize [30, 42], iconAnchor [15, 42] sulla punta.
-      // Proposta attiva: pin bianco con contorno viola tratteggiato e "?" al centro
-      const isProp = it.kind === "prop" || it.kind === "draft" || it.isProposal;
-      const hollow = isProp && !it.inactive;
+      // Pin a goccia con bordo bianco e interno colorato per stato: iconSize [30, 42],
+      // iconAnchor [15, 42] sulla punta.
+      // Pin "in attesa" (tappa pending o pin provvisorio di una proposta): bianco con
+      // contorno viola tratteggiato e "?" al centro, più piccolo degli altri.
+      const isPendingPin = it.kind === "draft" || !!it.isPending;
+      const hollow = isPendingPin && !it.inactive;
 
       // Colori delle tappe (e di sospese/eliminate, come in legenda)
       const colore =
@@ -216,15 +147,13 @@ export default function MapView({
               ? "#10b981"
               : it.st === "todo"
                 ? "#ef4444"
-                : it.st === "missing"
-                  ? "#9ca3af"
-                  : "#6b7280";
+                : "#9ca3af";
       const iniziale = (it.name || "?").trim().charAt(0).toUpperCase();
-      const w = isProp ? 21 : 30;
-      const h = isProp ? 29 : 42;
-      const strokeDash = isProp ? "4 2" : "";
+      const w = isPendingPin ? 21 : 30;
+      const h = isPendingPin ? 29 : 42;
+      const strokeDash = isPendingPin ? "4 2" : "";
 
-      // Glifo al centro: barra (sospesa), X (eliminata), "?" (proposta) o iniziale
+      // Glifo al centro: barra (sospesa), X (eliminata), "?" (in attesa) o iniziale
       const glifo =
         it.inactive === "susp"
           ? '<path d="M10 20L20 9" stroke="#fff" stroke-width="2.5" stroke-linecap="round" fill="none"/>'
@@ -232,14 +161,14 @@ export default function MapView({
             ? '<path d="M10.5 9.5L19.5 18.5M19.5 9.5L10.5 18.5" stroke="#fff" stroke-width="2.5" stroke-linecap="round" fill="none"/>'
             : hollow
               ? '<text x="15" y="19" text-anchor="middle" font-size="14" font-weight="bold" fill="#7c3aed" font-family="sans-serif">?</text>'
-              : `<text x="15" y="19" text-anchor="middle" font-size="12" font-weight="bold" fill="#fff" font-family="sans-serif">${iniziale}</text>`;
+              : `<text x="15" y="19" text-anchor="middle" font-size="12" font-weight="bold" fill="#fff" font-family="sans-serif">${esc(iniziale)}</text>`;
 
-      // Badge della visita di stasera (solo proposte):
-      // rosso "!" = da servire, verde spunta = trovato, grigio trattino = non trovato
+      // Badge dello stato di stasera (solo tappe in attesa):
+      // rosso "!" = da servire, verde spunta = servita, grigio trattino = vuota
       const badgeSvg = (bg: string, inner: string) =>
         `<circle cx="25.5" cy="7" r="7.5" fill="${bg}" stroke="#fff" stroke-width="1.5"/>${inner}`;
       const badge =
-        hollow && (it.kind === "prop" || it.isProposal)
+        hollow && it.isPending
           ? it.st === "done"
             ? badgeSvg(
                 "#10b981",
@@ -286,24 +215,24 @@ export default function MapView({
       const marker: Marker = L.marker([it.lat, it.lng], {
         icon: markerIcon,
         draggable: isDraggable,
-        title: it.name,
+        title: it.name + (it.tip ? ` (${it.tip})` : ""),
         riseOnHover: false,
         zIndexOffset: sel ? 1000 : 0,
       });
       marker.on("click", () => {
         if (it.kind === "draft") return;
-        cbRef.current.onSelect(it.kind as "user" | "prop" | "stop", it.id, true);
+        cbRef.current.onSelect(it.kind as "user" | "stop", it.id, true);
       });
       const onMove = cbRef.current.onMove;
       if (isDraggable && onMove) {
         marker.on("dragend", (e: any) => {
           const pos = e.target.getLatLng();
-          onMove(it.kind as "user" | "prop" | "stop", it.id, pos.lat, pos.lng);
+          onMove(it.kind as "user" | "stop", it.id, pos.lat, pos.lng);
         });
       }
       marker.addTo(lg);
     });
-	    if (!fittedRef.current && items.length > 0) {
+    if (!fittedRef.current && items.length > 0) {
       const b = L.latLngBounds(items.map((i) => [i.lat, i.lng] as [number, number]));
       mapRef.current?.fitBounds(b.pad(0.25), { maxZoom: 17 });
       fittedRef.current = true;
@@ -342,5 +271,3 @@ export default function MapView({
     </section>
   );
 }
-
-
