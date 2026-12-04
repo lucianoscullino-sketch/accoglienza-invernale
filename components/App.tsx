@@ -540,7 +540,11 @@ export default function App({ profile }: { profile: Profile }) {
     !!s.served_at && (!s.reset_at || new Date(s.served_at) > new Date(s.reset_at));
     if (resetToday && !servedAfterReset) return false;
   // Basta un esito registrato stasera (trovato o no) per un utente della tappa
-  const someLogged = users.some((u) => u.stop_id === s.id && !!tonightLog(u.id));
+  // Gli esiti firmati dal coordinamento ("admin") non cambiano lo stato della tappa
+  const someLogged = users.some((u) => {
+    const l = u.stop_id === s.id ? tonightLog(u.id) : undefined;
+    return !!l && l.org_id !== "admin";
+  });
     return sameServiceDay(s.served_at) || someLogged;
   };
 
@@ -820,41 +824,6 @@ export default function App({ profile }: { profile: Profile }) {
     }
   }
 
-
-  // Log su base tappa del giorno di servizio corrente: aggiorna solo i campi
-  // passati (l'upsert non tocca gli altri), quindi esito e beni non si sovrascrivono.
-  async function upsertStopLog(
-    sid: string,
-    patch: Partial<Pick<StopLog, "served" | "note" | "sacchi_a_pelo" | "coperte">>
-  ): Promise<boolean> {
-    try {
-      const row = {
-        stop_id: sid,
-        date: serviceKey,
-        org_id: myOrgId() ?? null,
-        created_by: profile.id,
-        updated_at: new Date().toISOString(),
-        ...patch,
-      };
-      const { data, error } = await supabase()
-        .from("stop_logs")
-        .upsert(row, { onConflict: "stop_id,date" })
-        .select()
-        .single();
-      if (error) throw error;
-      const rec = data as StopLog;
-      setStopLogs((prev) => [
-        ...prev.filter((x) => !(x.stop_id === sid && x.date === serviceKey)),
-        rec,
-      ]);
-      return true;
-    } catch (e) {
-      console.error("stop_logs", e);
-      toast("Errore stop_logs: " + ((e as { message?: string })?.message || JSON.stringify(e)));
-      return false;
-    }
-  }
-
   // Beni forniti alla tappa (da consuntivare): salvati nel log tappa del giorno.
   async function saveStopGoods(sid: string, v: { sacchi_a_pelo: number; coperte: number }) {
     if (!isAdmin && !isActiveOrg) {
@@ -887,14 +856,14 @@ export default function App({ profile }: { profile: Profile }) {
       return;
     }
     try {
-      const { error } = await supabase().rpc("reset_stop_served", { p_stop: sid });
+      const { data, error } = await supabase().rpc("reset_stop_outing", { p_stop: sid });
       if (error) throw error;
-      await upsertStopLog(sid, { served: false });
+      const res = data as { stop_log: StopLog; reset_at: string };
+      const sl = res.stop_log;
       setStops((prev) =>
-        prev.map((s) =>
-          s.id === sid ? { ...s, served_at: null, reset_at: new Date().toISOString() } : s
-        )
+        prev.map((s) => (s.id === sid ? { ...s, served_at: null, reset_at: res.reset_at } : s))
       );
+      setStopLogs((prev) => [...prev.filter((x) => !(x.stop_id === sl.stop_id && x.date === sl.date)), sl]);
       toast("Tappa segnata come da servire");
     } catch (err) {
       toast("Errore: " + (err instanceof Error ? err.message : JSON.stringify(err)));
@@ -2176,8 +2145,8 @@ export default function App({ profile }: { profile: Profile }) {
                   ) : null}
                 </>
               ) : null}
-              <button className="btn" type="button" onClick={signOut} disabled={exitBusy}>
-                Esci senza inviare
+              <button className={exitCount > 0 ? "btn" : "btn btn-primary"} type="button" onClick={signOut} disabled={exitBusy}>
+                {exitCount > 0 ? "Esci senza inviare" : "Esci"}
               </button>
               <button className="btn" type="button" onClick={() => setExitOpen(false)} disabled={exitBusy}>
                 Resta nell&apos;app

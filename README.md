@@ -18,7 +18,7 @@ Stagione corrente: **2026-27** (uscite fino al 30 marzo 2027).
 
 | Ruolo | Cosa può fare |
 |---|---|
-| **Coordinamento** (`admin`) | Gestisce tappe, utenti, calendario, avvisi, account e report. Crea direttamente tappe e utenti attivi, valida o rifiuta le tappe proposte dalle associazioni, sospende, elimina e ripristina. Non fa uscite, ma può registrare esiti utente e beni di tappa per allineare ciò che manca; non può segnare una tappa come servita o da servire. Non propone. |
+| **Coordinamento** (`admin`) | Gestisce tappe, utenti, calendario, avvisi, account e report. Crea direttamente tappe e utenti attivi, valida o rifiuta le tappe proposte dalle associazioni, sospende, elimina e ripristina. Non fa uscite, ma può registrare esiti utente e beni di tappa per allineare ciò che manca; non cambia lo stato di servizio delle tappe. Non propone. |
 | **Associazione** (`org`) | Vede mappa ed elenchi. Scrive solo se è l'associazione in turno nel giorno di servizio corrente. Può proporre una nuova tappa con un primo utente (resta in attesa di validazione). Vede il proprio report. |
 
 La sicurezza reale è nelle policy RLS di Supabase: i controlli `canWriteOutings` e `isActiveOrg` dell'app sono solo di comodo.
@@ -39,8 +39,8 @@ La sicurezza reale è nelle policy RLS di Supabase: i controlli `canWriteOutings
 - **Utenti**: ogni utente appartiene a una tappa. Gli utenti **multipli** (ad esempio famiglie) hanno il campo *Utenti trovati (N)*, salvato in `daily_logs.users_found`. Possono essere sospesi o eliminati (soft delete) e ripristinati.
 - **Esito serale** (`daily_logs`): trovato o no, cosa è stato fornito, richiesto, note importanti, note uscita. Una riga per utente e giorno. `org_id = 'admin'` indica una riga inserita dal coordinamento.
   - Firma: un'associazione che salva firma sempre con la propria sigla, anche riprendendo in carico una riga del coordinamento. Il coordinamento, su una riga già esistente, mantiene la firma originale; sulle righe nuove firma "Coordinamento".
-- **Esito di tappa** (`stop_logs`): servita o no, sacchi a pelo, coperte. Una riga per tappa e giorno. `org_id` nullo = inserito dal coordinamento. Un'associazione può aggiornare anche i log inseriti dal coordinamento.
-- **Tappa servita**: lo stato deriva da `served_at` oppure dalla presenza di almeno un esito utente nella serata. Quando l'associazione in turno registra un esito utente, oppure salva beni (sacchi a pelo o coperte) cambiati e maggiori di zero, la tappa viene segnata come servita (`mark_stop_served` e `stop_logs.served`). L'associazione può riportarla a "da servire" (`reset_stop_served`). Le due funzioni sono riservate alle associazioni: il coordinamento non cambia lo stato di servizio della tappa.
+- **Esito di tappa** (`stop_logs`): servita o no, sacchi a pelo, coperte. Una riga per tappa e giorno. `org_id` nullo = inserito dal coordinamento. Il coordinamento scrive qui solo i beni (una riga nuova nasce "da servire"; su una riga esistente stato e firma non cambiano). Un'associazione può aggiornare anche i log inseriti dal coordinamento.
+- **Tappa servita**: lo stato deriva da `served_at` oppure dalla presenza nella serata di almeno un esito utente non firmato `admin`. Un "da servire" impostato dopo (`reset_at`) prevale sugli esiti già registrati. Quando l'associazione in turno registra un esito utente, oppure salva beni (sacchi a pelo o coperte) cambiati e maggiori di zero, la tappa viene segnata come servita (`mark_stop_served` e `stop_logs.served`). L'associazione può riportarla a "da servire" (`reset_stop_outing`). Gli esiti e i beni inseriti dal coordinamento non cambiano lo stato.
 - **Proposte**: l'associazione in turno propone una tappa con un utente (modulo "Proponi utente"): la tappa nasce `pending` e il coordinamento la valida o la rifiuta nel tab *Tappe da validare*. Il coordinamento non propone: crea la tappa ("Crea tappa", subito attiva) e aggiunge gli utenti dalla scheda tappa.
 - **Avvisi**: messaggi del coordinamento mostrati nel briefing all'accesso.
 - **Fine stagione**: cancellazione dei dati personali (utenti ed esiti serali) con conservazione dello storico statistico anonimo in `season_stats`; popup per il coordinamento dal 30 marzo 2027, job automatico il 30 aprile.
@@ -113,6 +113,17 @@ alter policy "stop_logs update" on public.stop_logs
     and (p.role = 'admin' or (p.org_id = stop_logs.org_id and stop_logs.date = public.service_day()))));
 ```
 
+### Funzioni per esiti e stato delle tappe
+
+| Funzione | Cosa fa |
+|---|---|
+| `save_outing` | Salva l'esito utente. Solo se chi salva è un'associazione, segna la tappa servita e aggiorna `stop_logs`. |
+| `save_stop_goods` | Salva i beni di tappa; per un'associazione, beni nuovi maggiori di zero segnano la tappa servita. |
+| `mark_stop_served` | Valorizza `stops.served_at` (solo associazioni). |
+| `reset_stop_served` | Azzera `served_at` e valorizza `reset_at` (solo associazioni). |
+| `reset_stop_outing` | In un'unica transazione chiama `reset_stop_served` e mette `served = false` nel log di tappa del giorno. |
+| `reset_served_stops` | Usata dal job delle 20:00: azzera solo `served_at`. |
+
 ### Job `pg_cron`
 
 | Job | Orario (UTC) | Cosa fa |
@@ -164,9 +175,9 @@ I dati essenziali (associazioni, utenti attivi, esiti, calendario, impostazioni,
 
 ## Note e limiti noti
 
-- Le funzioni `mark_stop_served` e `reset_stop_served` verificano solo che chi chiama sia un'associazione (non l'admin), non il turno; anche le policy non verificano il turno: lo fa solo l'app. Le associazioni sono limitate al giorno di servizio aperto, il coordinamento no.
-- Il salvataggio di un esito utente (`save_outing`) e quello dei beni di tappa (`save_stop_goods`) sono atomici: log, `mark_stop_served` e firma in una transazione, con data decisa dal database. Il ritorno a "da servire" (`reset_stop_served` più log) resta in due scritture separate.
+- Le funzioni `mark_stop_served`, `reset_stop_served` e `reset_stop_outing` verificano solo che chi chiama sia un'associazione (non l'admin), non il turno; per `stops` il turno è controllato solo dall'app. Le scritture delle associazioni su `daily_logs` e `stop_logs` sono limitate dalle policy al giorno di servizio aperto, il coordinamento no.
+- Il salvataggio di un esito utente (`save_outing`), quello dei beni di tappa (`save_stop_goods`) e il ritorno a "da servire" (`reset_stop_outing`) sono atomici, con data decisa dal database.
 - `send_report` non controlla il turno: può inviare qualsiasi utente con profilo, sempre per il giorno di servizio aperto e con un file costruito dal server. Un secondo invio entro un minuto viene ignorato; oltre, è un reinvio con "UPDATE" nell'oggetto.
 - Il report contiene dati riservati: va trattato come tale (non inoltrare, cancellare dopo l'uso).
-- Per gli esiti utente la data del giorno di servizio è decisa dal database. Per i beni di tappa e per la visualizzazione resta calcolata sull'orologio del dispositivo (corretto per il fuso, non per un orologio sbagliato): con un orario molto errato il salvataggio dei beni viene rifiutato dalla RLS.
+- Per esiti utente, beni di tappa e "da servire" la data del giorno di servizio è decisa dal database. La visualizzazione resta calcolata sull'orologio del dispositivo (corretto per il fuso, non per un orologio sbagliato).
 - Un'associazione che riprende in carico una riga del coordinamento ne cambia la firma: l'ultimo autore resta solo in `created_by`.
