@@ -1532,6 +1532,8 @@ export default function App({ profile }: { profile: Profile }) {
 
     const tint = (it: (typeof items)[number]): CSSProperties | undefined => {
       if (it.status !== "active") return undefined;
+      // Vuota e non servita: grigio, come il pin sulla mappa
+      if (!it.served && it.usersCount === 0) return { background: "#f3f4f6", borderColor: "#d1d5db" };
       return it.served
         ? { background: "#ecfdf5", borderColor: "#bbf7d0" }
         : { background: "#fef2f2", borderColor: "#fecaca" };
@@ -1559,9 +1561,11 @@ export default function App({ profile }: { profile: Profile }) {
                       ? it.served
                         ? "Servita"
                         : "Da servire"
-                      : it.status === "suspended"
-                        ? "Sospesa"
-                        : "Eliminata"}
+                      : it.status === "pending"
+                        ? "Da validare"
+                        : it.status === "suspended"
+                          ? "Sospesa"
+                          : "Eliminata"}
                     {it.usersCount > 0 ? ` · ${it.usersCount} utenti` : " · vuota"}
                     {it.noFind > 0 ? (
                       <b style={{ color: "#b45309" }}>{` · nessun riscontro da ${it.noFind} uscite`}</b>
