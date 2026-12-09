@@ -159,7 +159,7 @@ function LegendPin({
   badge,
 }: {
   color: string;
-  glyph: "slash" | "cross" | "prop";
+  glyph: "slash" | "cross" | "prop" | "plain";
   badge?: "todo" | "done" | "missing";
 }) {
   const prop = glyph === "prop";
@@ -183,7 +183,7 @@ function LegendPin({
           strokeLinecap="round"
           fill="none"
         />
-      ) : (
+      ) : glyph === "plain" ? null : (
         <text x="15" y="21" textAnchor="middle" fontSize="16" fontWeight="bold" fill={color} fontFamily="sans-serif">
           ?
         </text>
@@ -1531,12 +1531,15 @@ export default function App({ profile }: { profile: Profile }) {
     );
 
     const tint = (it: (typeof items)[number]): CSSProperties | undefined => {
+      if (it.status === "pending") return { background: "#fff", border: "2px dashed #7c3aed" };
+      if (it.status === "suspended") return { background: "#fde68a", borderColor: "#fff" };
+      if (it.status === "deleted") return { background: "#374151", borderColor: "#fff", color: "#fff" };
       if (it.status !== "active") return undefined;
       // Vuota e non servita: grigio, come il pin sulla mappa
-      if (!it.served && it.usersCount === 0) return { background: "#f3f4f6", borderColor: "#d1d5db" };
+      if (!it.served && it.usersCount === 0) return { background: "#f3f4f6", borderColor: "#fff" };
       return it.served
-        ? { background: "#ecfdf5", borderColor: "#bbf7d0" }
-        : { background: "#fef2f2", borderColor: "#fecaca" };
+        ? { background: "#ecfdf5", borderColor: "#fff" }
+        : { background: "#fef2f2", borderColor: "#fff" };
     };
 
     return (
@@ -2047,25 +2050,24 @@ export default function App({ profile }: { profile: Profile }) {
   const stopsSusp = showSuspended ? stops.filter((s) => s.status === "suspended").length : 0;
   const stopsDel = showDeleted ? stops.filter((s) => s.status === "deleted").length : 0;
   // Tappe proposte in legenda solo se hanno il pin sulla mappa (flag "Tappe proposte" attivo).
-  const propsTodo = showStopProps ? pendingStops.filter((s) => !stopServed(s)).length : 0;
-  const propsDone = showStopProps ? pendingStops.filter((s) => stopServed(s)).length : 0;
+  const propsPending = showStopProps ? pendingStops.length : 0;
 
   const legend =
-    stopsServing + stopsDone + stopsEmpty + stopsSusp + stopsDel + propsTodo + propsDone > 0 ? (
+    stopsServing + stopsDone + stopsEmpty + stopsSusp + stopsDel + propsPending > 0 ? (
       <ul className="legend">
         {stopsServing > 0 && (
           <li>
-            <span className="dot st-todo" /> Tappe da servire <b>{stopsServing}</b>
+            <LegendPin color="#ef4444" glyph="plain" /> Tappe da servire <b>{stopsServing}</b>
           </li>
         )}
         {stopsDone > 0 && (
           <li>
-            <span className="dot st-done" /> Tappe servite <b>{stopsDone}</b>
+            <LegendPin color="#10b981" glyph="plain" /> Tappe servite <b>{stopsDone}</b>
           </li>
         )}
         {stopsEmpty > 0 && (
           <li>
-            <span className="dot st-missing" /> Tappe vuote <b>{stopsEmpty}</b>
+            <LegendPin color="#9ca3af" glyph="plain" /> Tappe vuote <b>{stopsEmpty}</b>
           </li>
         )}
         {stopsSusp > 0 && (
@@ -2078,14 +2080,9 @@ export default function App({ profile }: { profile: Profile }) {
             <LegendPin color="#374151" glyph="cross" /> Tappe eliminate <b>{stopsDel}</b>
           </li>
         )}
-        {propsTodo > 0 && (
+        {propsPending > 0 && (
           <li>
-            <LegendPin color="#7c3aed" glyph="prop" badge="todo" /> Proposte da servire <b>{propsTodo}</b>
-          </li>
-        )}
-        {propsDone > 0 && (
-          <li>
-            <LegendPin color="#7c3aed" glyph="prop" badge="done" /> Proposte servite <b>{propsDone}</b>
+            <LegendPin color="#7c3aed" glyph="prop" /> Tappe da validare <b>{propsPending}</b>
           </li>
         )}
       </ul>
