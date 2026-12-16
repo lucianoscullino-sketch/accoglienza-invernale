@@ -548,6 +548,16 @@ export default function App({ profile }: { profile: Profile }) {
     return sameServiceDay(s.served_at) || someLogged;
   };
 
+  // Servita e deserta: ha utenti attivi, tutti con un esito di stasera e nessuno trovato
+  const stopDeserted = (s: Stop): boolean => {
+    const us = users.filter((u) => u.stop_id === s.id);
+    if (!us.length || !stopServed(s)) return false;
+    return us.every((u) => {
+      const l = tonightLog(u.id);
+      return !!l && !l.found;
+    });
+  };
+
   // Solo l'associazione in uscita nel giorno di servizio può modificare lo stato
   const canResetServed = isActiveOrg;
   // Tappe proposte dalle associazioni (stops con status "pending") da validare
@@ -867,6 +877,30 @@ export default function App({ profile }: { profile: Profile }) {
       toast("Tappa segnata come da servire");
     } catch (err) {
       toast("Errore: " + (err instanceof Error ? err.message : JSON.stringify(err)));
+    }
+  }
+
+  // "Trovata deserta": esiti "non trovato" per gli utenti della tappa e tappa servita
+  // (funzione SQL mark_stop_deserted: una sola transazione).
+  async function markStopDeserted(sid: string) {
+    if (!isActiveOrg) {
+      toast("Solo l'associazione in uscita può segnare la tappa come deserta.");
+      return;
+    }
+    try {
+      const { data, error } = await supabase().rpc("mark_stop_deserted", { p_stop: sid });
+      if (error) throw error;
+      const res = data as { logs: DailyLog[]; stop_log: StopLog; served_at: string | null };
+      const sl = res.stop_log;
+      setLogs((prev) => [
+        ...prev.filter((l) => !res.logs.some((r) => r.user_id === l.user_id && r.date === l.date)),
+        ...res.logs,
+      ]);
+      setStopLogs((prev) => [...prev.filter((x) => !(x.stop_id === sl.stop_id && x.date === sl.date)), sl]);
+      setStops((prev) => prev.map((s) => (s.id === sid ? { ...s, served_at: res.served_at } : s)));
+      toast("Tappa segnata come servita e deserta");
+    } catch (e) {
+      toast("Errore: " + errMsg(e));
     }
   }
 
@@ -1520,6 +1554,7 @@ export default function App({ profile }: { profile: Profile }) {
       noFind: noFindCount.get(s.id) ?? 0,
       // Solo le tappe attive hanno uno stato servita / da servire
       served: s.status === "active" && stopServed(s),
+      deserted: s.status === "active" && stopDeserted(s),
     }));
 
     // Attive prima, poi sospese ed eliminate; tra le attive le servite vanno in fondo
@@ -1562,7 +1597,9 @@ export default function App({ profile }: { profile: Profile }) {
                   <span className="rowdesc">
                     {it.status === "active"
                       ? it.served
-                        ? "Servita"
+                        ? it.deserted
+                          ? "Servita · deserta"
+                          : "Servita"
                         : "Da servire"
                       : it.status === "pending"
                         ? "Da validare"
@@ -1948,6 +1985,13 @@ export default function App({ profile }: { profile: Profile }) {
               goods={stopLogs.find((x) => x.stop_id === s.id && x.date === serviceKey) ?? null}
               canEditGoods={isAdmin || isActiveOrg}
               onSaveGoods={(v) => saveStopGoods(s.id, v)}
+              canMarkDeserted={
+                isActiveOrg &&
+                (s.status === "active" || s.status === "pending") &&
+                !stopUsers.some((u) => tonightLog(u.id)?.found) &&
+                !(isServed && stopUsers.every((u) => !!tonightLog(u.id)))
+              }
+              onMarkDeserted={() => markStopDeserted(s.id)}
               onSuspend={() => suspendStop(s.id)}
               onRestore={() => restoreStop(s.id)}
               onDelete={() => deleteStop(s.id)}
@@ -1986,6 +2030,8 @@ export default function App({ profile }: { profile: Profile }) {
         {tab === "calendario" ? (
           <CalendarView
             orgs={orgs}
+            logs={logs}
+            stopLogs={stopLogs}
             settings={settings}
             overrides={overrides}
             isAdmin={isAdmin}

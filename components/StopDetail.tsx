@@ -20,6 +20,8 @@ interface StopDetailProps {
   goods?: StopLog | null;
   canEditGoods?: boolean;
   onSaveGoods?: (v: { sacchi_a_pelo: number; coperte: number }) => Promise<void>;
+  canMarkDeserted?: boolean;
+  onMarkDeserted?: () => Promise<void>;
   onSuspend: (note: string) => Promise<void>;
   onRestore: () => Promise<void>;
   onDelete: (note: string) => Promise<void>;
@@ -40,6 +42,8 @@ export default function StopDetail({
   goods = null,
   canEditGoods = false,
   onSaveGoods,
+  canMarkDeserted = false,
+  onMarkDeserted,
   onSaveStop,
   onSuspend,
   onRestore,
@@ -51,7 +55,7 @@ export default function StopDetail({
   inactiveUsers = [],
   noFind = 0,
 }: StopDetailProps) {
-  const [busy, setBusy] = useState<"" | "susp" | "rest" | "del" | "save" | "add" | "val">("");
+  const [busy, setBusy] = useState<"" | "susp" | "rest" | "del" | "save" | "add" | "val" | "des">("");
   const [confirm, setConfirm] = useState(false);
   const [edit, setEdit] = useState(false);
   const [actionType, setActionType] = useState<"susp" | "del" | "val" | null>(null);
@@ -148,6 +152,25 @@ export default function StopDetail({
             Aggiungi utente
           </button>
         )}
+        {canMarkDeserted && !confirm && !edit ? (
+          <button
+            className="btn btn-sm"
+            type="button"
+            disabled={busy === "des"}
+            onClick={() => {
+              if (
+                !window.confirm(
+                  "Nessun utente trovato in questa tappa? Gli utenti senza esito verranno registrati come non trovati e la tappa risulterà servita."
+                )
+              )
+                return;
+              setBusy("des");
+              (onMarkDeserted?.() ?? Promise.resolve()).finally(() => setBusy(""));
+            }}
+          >
+            {busy === "des" ? "Registro…" : "Trovata deserta"}
+          </button>
+        ) : null}
         {canManage && (stop.status === "suspended" || stop.status === "deleted") && !confirm && !edit ? (
           <button
             className="btn btn-sm btn-ok"

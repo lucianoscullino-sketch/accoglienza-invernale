@@ -83,9 +83,18 @@ export function reportTable(
   );
   const out: (string | number)[][] = [];
   const seen = new Set<string>();
+  // Per ogni giorno e tappa: almeno un utente trovato nelle righe del report?
+  const foundIn = new Map<string, boolean>();
+  sorted.forEach((r) => {
+    const k = r.date + "|" + (r.stop || "");
+    foundIn.set(k, (foundIn.get(k) ?? false) || r.found);
+  });
   const stopCols = (stop: string | undefined, date: string, first: boolean): (string | number)[] => {
     const g = first ? logOf(stop, date) : undefined;
-    return g ? [g.served ? "servita" : "da servire", g.sacchi_a_pelo, g.coperte] : ["", "", ""];
+    if (!g) return ["", "", ""];
+    // "deserta" solo con righe complete (senza filtro per utente) e nessun utente trovato
+    const deserted = !!opts.extras && g.served && foundIn.get(date + "|" + (stop || "")) === false;
+    return [g.served ? (deserted ? "servita (deserta)" : "servita") : "da servire", g.sacchi_a_pelo, g.coperte];
   };
   sorted.forEach((r) => {
     const key = r.date + "|" + (r.stop || "");

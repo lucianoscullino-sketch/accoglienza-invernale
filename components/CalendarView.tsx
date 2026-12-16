@@ -4,7 +4,7 @@
 // con eccezioni per singola sera e caricamento da file (solo amministratore).
 
 import { useState, useEffect, type ReactNode } from "react";
-import type { CalendarOverride, Org, Settings } from "@/lib/types";
+import type { CalendarOverride, DailyLog, Org, Settings, StopLog } from "@/lib/types";
 import { baseDutyId, effDutyId } from "@/lib/duty";
 import { WD_IT, WK_ORDER, addDaysKey, fmtShort, orgName, today } from "@/lib/format";
 import PanelHeader from "@/components/PanelHeader";
@@ -26,6 +26,8 @@ export default function CalendarView({
   orgs,
   settings,
   overrides,
+  logs,
+  stopLogs,
   isAdmin,
   myOrg,
   calAll,
@@ -38,6 +40,8 @@ export default function CalendarView({
   orgs: Org[];
   settings: Settings | null;
   overrides: CalendarOverride[];
+  logs: DailyLog[];
+  stopLogs: StopLog[];
   isAdmin: boolean;
   myOrg: string | null;
   calAll: boolean;
@@ -143,11 +147,16 @@ export default function CalendarView({
     </li>
   ));
 
-  const nextSats: string[] = [];
-  for (let i = 0; i < 60 && nextSats.length < 4; i++) {
-    const k = addDaysKey(i);
-    if (new Date(k + "T12:00:00").getDay() === 6)
-      nextSats.push(`${fmtShort(k)}: ${orgName(baseDutyId(localSettings || settings, k), orgs)}`);
+  // Giorni, negli ultimi 7 fino a oggi, con dati caricati (esiti utente o dati di tappa)
+  const lastDataDays: string[] = [];
+  for (let i = 6; i >= 0; i--) {
+    const k = addDaysKey(-i);
+    const signers = new Set<string>();
+    logs.filter((l) => l.date === k).forEach((l) => signers.add(orgName(l.org_id, orgs)));
+    stopLogs
+      .filter((g) => g.date === k && (g.served || g.sacchi_a_pelo > 0 || g.coperte > 0))
+      .forEach((g) => signers.add(orgName(g.org_id, orgs)));
+    if (signers.size) lastDataDays.push(`${fmtShort(k)} (${[...signers].join(", ")})`);
   }
 
   const n = calAll ? daysToEndOfMarch() : 28;
@@ -292,7 +301,13 @@ export default function CalendarView({
           <ul className="list" style={{ gap: 0 }}>
             {weeklyRows}
           </ul>
-          <p className="pgtxt pgnote">Prossimi sabati: {nextSats.join(" · ")}</p>
+          {adm ? (
+            <p className="pgtxt pgnote">
+              {lastDataDays.length
+                ? `Nell'ultima settimana sono stati caricati i dati delle uscite nei giorni: ${lastDataDays.join(" · ")}.`
+                : "Nell'ultima settimana non sono stati caricati dati di uscite."}
+            </p>
+          ) : null}
         </div>
       </details>
 
