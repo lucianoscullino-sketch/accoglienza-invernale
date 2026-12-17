@@ -28,6 +28,7 @@ export interface ServiceUser {
   deleted?: boolean; // eliminato (soft-delete): nascosto, visibile solo con flag
   created_by_org?: string | null; // associazione che ha proposto/creato l'utenza (null = non tracciato)
   stop_id: string | null; // tappa di appartenenza (null = nessuna tappa)
+  restored_at?: string | null; // ultimo ripristino: il conteggio delle assenze riparte da qui
   multiple?: boolean; // per utenti numerosi non identificati singolarmente (es. "senza fissa dimora", "famiglia di 4 persone", ecc.)
 }
 

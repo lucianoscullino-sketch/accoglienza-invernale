@@ -36,6 +36,7 @@ import {
   ST_LABEL,
   addDaysKey,
   fmtDay,
+  fmtShort,
   orgName,
   parseCal,
   romeHour,
@@ -66,6 +67,7 @@ interface PurgeLog {
 type Tab =
   | "utenti"
   | "validare"
+  | "pulizia"
   | "proposte"
   | "associazioni"
   | "calendario"
@@ -303,6 +305,7 @@ export default function App({ profile }: { profile: Profile }) {
   const [stopName, setStopName] = useState("");
   const [calAll, setCalAll] = useState(false);
   const [calMsg, setCalMsg] = useState("");
+  const [cleanN, setCleanN] = useState(7); // soglia del tab "Pulizia utenti"
   const [rep, setRep] = useState({ from: addDaysKey(-6), to: today() });
   const [toastMsg, setToastMsg] = useState("");
   const toastT = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -594,6 +597,37 @@ export default function App({ profile }: { profile: Profile }) {
       if (n >= NO_FIND_ALERT) out.set(s.id, n);
     }
     return out;
+  })();
+
+  // Pulizia utenti (solo coordinamento): utenti attivi non trovati nelle ultime cleanN uscite
+  // consecutive. Contano le sere con un esito dell'utente; la serata aperta è esclusa.
+  const absentUsers = (() => {
+    const out: { user: ServiceUser; n: number; lastFound: string | null }[] = [];
+    if (!isAdmin) return out;
+    const byUser = new Map<string, DailyLog[]>();
+    for (const l of logs) {
+      if (l.date >= serviceKey) continue;
+      const arr = byUser.get(l.user_id) ?? [];
+      arr.push(l);
+      byUser.set(l.user_id, arr);
+    }
+    for (const u of users) {
+      if (stops.find((s) => s.id === u.stop_id)?.status !== "active") continue;
+      // Dopo un ripristino il conteggio riparte dalla serata del ripristino
+      const from = u.restored_at ? serviceDayKey(new Date(u.restored_at)) : "";
+      const ls = (byUser.get(u.id) ?? [])
+        .filter((l) => l.date >= from)
+        .sort((a, b) => b.date.localeCompare(a.date));      let n = 0;
+      for (const l of ls) {
+        if (l.found) break;
+        n++;
+      }
+      if (n >= cleanN) {
+        const lf = ls.find((l) => l.found);
+        out.push({ user: u, n, lastFound: lf ? lf.date : null });
+      }
+    }
+    return out.sort((a, b) => b.n - a.n || a.user.name.localeCompare(b.user.name));
   })();
 
   // Selezione evidenziata sulla mappa: la scheda aperta oppure la tappa evidenziata.
@@ -972,21 +1006,6 @@ export default function App({ profile }: { profile: Profile }) {
     }
   }
 
-  async function resumeUser(u: ServiceUser) {
-    try {
-      const { error } = await supabase()
-        .from("service_users")
-        .update({ active: true, suspension_note: "" })
-        .eq("id", u.id);
-      if (error) throw error;
-      setSuspendedUsers((prev) => prev.filter((x) => x.id !== u.id));
-      setUsers((prev) => [{ ...u, active: true, suspension_note: "" }, ...prev]);
-      toast(`Utenza "${u.name}" riattivata: torna su mappa ed elenchi.`);
-    } catch (e) {
-      toast("Errore nella riattivazione: " + errMsg(e));
-    }
-  }
-
   // Eliminazione sempre soft (deleted=true, active=false): reversibile.
   async function deleteUser(u: ServiceUser, note: string) {
     try {
@@ -1012,22 +1031,22 @@ export default function App({ profile }: { profile: Profile }) {
     }
   }
 
-  // Ripristina un'utenza eliminata (soft-delete) riportandola attiva.
-  async function restoreUser(u: ServiceUser) {
+  // Ripristino di un utente rimosso o sospeso (funzione SQL restore_service_user:
+  // coordinamento e associazioni). Il conteggio delle assenze riparte da qui.
+  async function restoreUserById(u: ServiceUser) {
     try {
-      const { data, error } = await supabase()
-        .from("service_users")
-        .update({ active: true, deleted: false, suspension_note: "" })
-        .eq("id", u.id)
-        .select("id");
+      const { data, error } = await supabase().rpc("restore_service_user", { p_user: u.id });
       if (error) throw error;
-      if (!data || data.length === 0) {
-        toast("Impossibile ripristinare l'utenza: permessi insufficienti.");
-        return;
-      }
+      const row = data as ServiceUser;
       setDeletedUsers((prev) => prev.filter((x) => x.id !== u.id));
-      setUsers((prev) => [{ ...u, active: true, deleted: false, suspension_note: "" }, ...prev]);
-      toast(`Utenza "${u.name}" ripristinata: torna su mappa ed elenchi.`);
+      setSuspendedUsers((prev) => prev.filter((x) => x.id !== u.id));
+      setUsers((prev) => [...prev.filter((x) => x.id !== u.id), row]);
+      const st = stops.find((s) => s.id === u.stop_id);
+      toast(
+        st && st.status !== "active"
+          ? `Utenza "${u.name}" ripristinata, ma la sua tappa non è attiva: riattivala per vederla.`
+          : `Utenza "${u.name}" ripristinata: torna su mappa ed elenchi.`
+      );
     } catch (e) {
       toast("Errore nel ripristino: " + errMsg(e));
     }
@@ -1525,6 +1544,7 @@ export default function App({ profile }: { profile: Profile }) {
       <div className="tabs" role="tablist">
         {t("utenti", "Stasera")}
         {isAdmin && t("validare", "Tappe da validare", pendingStops.length)}
+        {isAdmin && t("pulizia", "Pulizia utenti", absentUsers.length)}
         {t("proposte", "Comunicazioni")}
         {isAdmin && t("associazioni", "Associazioni")}
         {t("calendario", "Calendario")}
@@ -1659,6 +1679,98 @@ export default function App({ profile }: { profile: Profile }) {
           );
         })}
       </ul>
+    );
+  }
+
+  function cleanupTabHTML() {
+    const stopLabel = (id: string | null) => {
+      const s = stops.find((x) => x.id === id);
+      if (!s) return "Senza tappa";
+      return (
+        s.name +
+        (s.status === "active"
+          ? ""
+          : s.status === "suspended"
+            ? " (sospesa)"
+            : s.status === "pending"
+              ? " (da validare)"
+              : " (eliminata)")
+      );
+    };    return (
+      <div className="stack">
+        <div>
+          <label className="lb" htmlFor="clean-n">
+            Non trovati da almeno
+          </label>
+          <select id="clean-n" value={cleanN} onChange={(e) => setCleanN(Number(e.target.value))}>
+            {[3, 5, 7, 10, 14].map((n) => (
+              <option key={n} value={n}>
+                {n} uscite consecutive
+              </option>
+            ))}
+          </select>
+        </div>
+        <p className="notice">
+          Contano le sere in cui l&apos;utente ha un esito registrato (la serata aperta è esclusa).
+          La rimozione è reversibile.
+        </p>
+        {!absentUsers.length ? (
+          <p className="notice">Nessun utente non trovato da {cleanN} o più uscite consecutive.</p>
+        ) : (
+          <ul className="list">
+            {absentUsers.map(({ user: u, n, lastFound }) => (
+              <li key={u.id}>
+                <button className="row" type="button" onClick={() => select("user", u.id, false)}>
+                  <span className="rowmain">
+                    <span className="rowname">{u.name}</span>
+                    <span className="rowdesc">
+                      {stopLabel(u.stop_id)} · non trovato da {n} uscite
+                      {lastFound ? ` · ultimo riscontro ${fmtShort(lastFound)}` : " · mai trovato"}
+                    </span>
+                  </span>
+                </button>
+                <div className="actions">
+                  <button
+                    className="btn btn-sm btn-danger"
+                    type="button"
+                    onClick={() => {
+                      if (window.confirm(`Rimuovere "${u.name}" dall'elenco? Potrai ripristinarlo in seguito.`))
+                        void deleteUser(u, `Non trovato da ${n} uscite consecutive`);
+                    }}
+                  >
+                    Rimuovi
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        {deletedUsers.length > 0 && (
+          <details>
+            <summary>Rimossi ({deletedUsers.length})</summary>
+            <ul className="list">
+              {deletedUsers.map((u) => (
+                <li key={u.id}>
+                  <div className="row" style={{ cursor: "default" }}>
+                    <span className="rowmain">
+                      <span className="rowname">{u.name}</span>
+                      <span className="rowdesc">
+                        {stopLabel(u.stop_id)}
+                        {u.suspension_note ? ` · ${u.suspension_note}` : ""}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="actions">
+                    <button className="btn btn-sm btn-ok" type="button" onClick={() => void restoreUserById(u)}>
+                      Ripristina
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </div>
     );
   }
 
@@ -1939,9 +2051,9 @@ export default function App({ profile }: { profile: Profile }) {
                 }}
                 onDirtyChange={(d) => { userDirtyRef.current = d; }}
                 onSuspend={(note) => suspendUser(u, note)}
-                onResume={() => resumeUser(u)}
+                onResume={() => restoreUserById(u)}
                 onDelete={(note) => deleteUser(u, note)}
-                onRestore={() => restoreUser(u)}
+                onRestore={() => restoreUserById(u)}
                 onBack={closeUserCard}
               />
             </Popup>
@@ -1978,7 +2090,12 @@ export default function App({ profile }: { profile: Profile }) {
               isAdmin={isAdmin}
               canAddUser={isAdmin || isActiveOrg}
               myOrg={myOrg}
-              inactiveUsers={isAdmin ? stopInactive : []}
+              inactiveUsers={stopInactive}
+              canRestoreUsers={isAdmin || isActiveOrg}
+              onRestoreUser={async (uid) => {
+                const u = stopInactive.find((x) => x.id === uid);
+                if (u) await restoreUserById(u);
+              }}
               noFind={noFindCount.get(s.id) ?? 0}
               onOpenMap={(lat, lng, label) => openGoogleMaps(lat, lng, label)}
               onSaveStop={(patch) => saveStop(s.id, patch)}
@@ -2073,6 +2190,8 @@ export default function App({ profile }: { profile: Profile }) {
             setProfiles={setProfiles}
             onToast={toast}
           />
+        ) : tab === "pulizia" && isAdmin ? (
+          cleanupTabHTML()
         ) : tab === "validare" && isAdmin ? (
           validateTabHTML()
         ) : tab === "proposte" ? (
@@ -2400,7 +2519,7 @@ export default function App({ profile }: { profile: Profile }) {
                   ? `Ieri era in uscita ${dutyYesterday.name}.`
                   : "Ieri non risultava un'uscita in calendario."}{" "}
                 Tappe attive: <b>{stops.filter((s) => s.status === "active").length}</b> ·
-                Utenze sulla mappa: <b>{users.length}</b> · esiti registrati:{" "}
+                Utenti attivi: <b>{users.filter((u) => stops.find((s) => s.id === u.stop_id)?.status === "active").length}</b> · esiti registrati:{" "}
                 <b>{yLogs.length}</b> · trovati: <b>{yFound}</b> · non trovati:{" "}
                 <b>{yLogs.filter((l) => !l.found).length}</b>
                 {yWithNotes ? ` · note per le prossime uscite: ${yWithNotes}` : ""}.

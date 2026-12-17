@@ -20,6 +20,8 @@ interface StopDetailProps {
   goods?: StopLog | null;
   canEditGoods?: boolean;
   onSaveGoods?: (v: { sacchi_a_pelo: number; coperte: number }) => Promise<void>;
+  canRestoreUsers?: boolean;
+  onRestoreUser?: (userId: string) => Promise<void>;
   canMarkDeserted?: boolean;
   onMarkDeserted?: () => Promise<void>;
   onSuspend: (note: string) => Promise<void>;
@@ -42,6 +44,8 @@ export default function StopDetail({
   goods = null,
   canEditGoods = false,
   onSaveGoods,
+  canRestoreUsers = false,
+  onRestoreUser,
   canMarkDeserted = false,
   onMarkDeserted,
   onSaveStop,
@@ -219,6 +223,11 @@ export default function StopDetail({
       {addingUser && canAddUser && onAddUser ? (
         <div className="stack" style={{ gap: 8, marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--line)" }}>
           <h4 className="pgtxt" style={{ margin: 0 }}>Nuovo utente in questa tappa</h4>
+          {inactiveUsers.length > 0 ? (
+            <p className="notice">
+              Questa tappa ha {inactiveUsers.length} utenti rimossi: controlla l&apos;elenco prima di crearne uno nuovo.
+            </p>
+          ) : null}
           <div>
             <label className="lb" htmlFor="add-user-name">Nome / nickname</label>
             <input id="add-user-name" value={addUserName} onChange={(e) => setAddUserName(e.target.value)} />
@@ -339,24 +348,43 @@ export default function StopDetail({
           </ul>
         )}
 
-        {isAdmin && inactiveUsers.length > 0 && (
+        {(isAdmin || canRestoreUsers) && inactiveUsers.length > 0 && (
           <>
             <h4 className="pgtxt" style={{ margin: "12px 0 4px" }}>
-              Utenti sospesi o eliminati ({inactiveUsers.length})
+              {isAdmin ? "Utenti sospesi o eliminati" : "Utenti rimossi dall'elenco"} ({inactiveUsers.length})
             </h4>
             <ul className="list" style={{ gap: 0 }}>
               {inactiveUsers.map((u) => (
-                <li key={u.id} className="calrow" style={{ cursor: "pointer" }} onClick={() => onOpenUser?.(u.id)}>
+                <li
+                  key={u.id}
+                  className="calrow"
+                  style={isAdmin ? { cursor: "pointer" } : undefined}
+                  onClick={isAdmin ? () => onOpenUser?.(u.id) : undefined}
+                >
                   <span
                     className="caldate"
-                    style={{ fontSize: 16, fontWeight: 600, textDecoration: "underline", color: "#6b7280", cursor: "pointer" }}
+                    style={{ fontSize: 16, fontWeight: 600, color: "#6b7280", textDecoration: isAdmin ? "underline" : "none" }}
                   >
                     {u.name}
                   </span>
                   <span className="pgtxt">
                     {u.deleted ? "eliminato" : "sospeso"}
-                    {u.suspension_note ? ` · ${u.suspension_note}` : ""}
+                    {isAdmin && u.suspension_note ? ` · ${u.suspension_note}` : ""}
+                    {!isAdmin && u.description ? ` · ${u.description}` : ""}
                   </span>
+                  {canRestoreUsers && onRestoreUser ? (
+                    <button
+                      className="btn btn-sm btn-ok"
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (window.confirm(`Ripristinare "${u.name}"? Tornerà attivo in questa tappa.`))
+                          void onRestoreUser(u.id);
+                      }}
+                    >
+                      Ripristina
+                    </button>
+                  ) : null}
                 </li>
               ))}
             </ul>
