@@ -288,6 +288,8 @@ export default function App({ profile }: { profile: Profile }) {
   // Tappa scelta dall'elenco: resta evidenziata sulla mappa anche a popup chiuso.
   const [hlStop, setHlStop] = useState<string | null>(null);
   const [creatingStop, setCreatingStop] = useState(false);
+    // Chiusura della scheda tappa con utenti senza esito: richiesta di conferma.
+  const [closeStopAsk, setCloseStopAsk] = useState<{ sid: string; n: number } | null>(null);
   // Uscita dell'associazione in turno: popup con tre scelte (invia il report ed
   // esci / esci senza inviare / resta).
   const [exitOpen, setExitOpen] = useState(false);
@@ -744,6 +746,19 @@ export default function App({ profile }: { profile: Profile }) {
       return;
     }
     backToStopOrClose();
+  }
+  // Chiude la scheda tappa; se l'associazione in turno ha già servito la tappa ma restano
+  // utenti senza esito, chiede se registrarli come non trovati.
+  function requestCloseStop(sid: string) {
+    const s = stops.find((x) => x.id === sid);
+    if (s && isActiveOrg && (s.status === "active" || s.status === "pending") && stopServed(s)) {
+      const missing = users.filter((u) => u.stop_id === sid && !tonightLog(u.id)).length;
+      if (missing > 0) {
+        setCloseStopAsk({ sid, n: missing });
+        return;
+      }
+    }
+    back();
   }
   // "Proponi utente": solo l'associazione in turno (crea una tappa in attesa di validazione).
   function startPropose() {
@@ -2079,7 +2094,7 @@ export default function App({ profile }: { profile: Profile }) {
                 )}
               </>
             }
-            onClose={back}
+            onClose={() => requestCloseStop(s.id)}
             noBackdrop
           >
             <StopDetail
@@ -2105,9 +2120,9 @@ export default function App({ profile }: { profile: Profile }) {
               canMarkDeserted={
                 isActiveOrg &&
                 (s.status === "active" || s.status === "pending") &&
-                !stopUsers.some((u) => tonightLog(u.id)?.found) &&
                 !(isServed && stopUsers.every((u) => !!tonightLog(u.id)))
               }
+              someFound={stopUsers.some((u) => tonightLog(u.id)?.found)}
               onMarkDeserted={() => markStopDeserted(s.id)}
               onSuspend={() => suspendStop(s.id)}
               onRestore={() => restoreStop(s.id)}
@@ -2667,6 +2682,38 @@ export default function App({ profile }: { profile: Profile }) {
                 </button>
               </div>
             ) : null}
+          </div>
+        </Popup>
+      ) : null}
+
+      {closeStopAsk ? (
+        <Popup title="" onClose={() => setCloseStopAsk(null)}>
+          <div className="stack">
+            <p style={{ margin: 0, fontWeight: 700 }}>
+              {closeStopAsk.n === 1
+                ? "1 utente di questa tappa non ha un esito."
+                : `${closeStopAsk.n} utenti di questa tappa non hanno un esito.`}
+            </p>
+            <p style={{ margin: 0, fontSize: "0.85em" }}>
+              Gli utenti per i quali non è stato registrato nessun servizio verranno segnati come non trovati. Potrai correggere l&apos;esito di ogni utente fino alle {SHIFT_SWITCH_HOUR}:00.
+            </p>
+            <div className="stack" style={{ gap: 8 }}>
+              <button
+                className="btn btn-primary"
+                type="button"
+                onClick={async () => {
+                  const sid = closeStopAsk.sid;
+                  setCloseStopAsk(null);
+                  await markStopDeserted(sid);
+                  back();
+                }}
+              >
+                Registra come non trovati
+              </button>
+              <button className="btn" type="button" onClick={() => setCloseStopAsk(null)}>
+                Resta nella tappa
+              </button>
+            </div>
           </div>
         </Popup>
       ) : null}

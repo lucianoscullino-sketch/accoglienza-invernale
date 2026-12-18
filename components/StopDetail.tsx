@@ -23,6 +23,7 @@ interface StopDetailProps {
   canRestoreUsers?: boolean;
   onRestoreUser?: (userId: string) => Promise<void>;
   canMarkDeserted?: boolean;
+  someFound?: boolean;
   onMarkDeserted?: () => Promise<void>;
   onSuspend: (note: string) => Promise<void>;
   onRestore: () => Promise<void>;
@@ -47,6 +48,7 @@ export default function StopDetail({
   canRestoreUsers = false,
   onRestoreUser,
   canMarkDeserted = false,
+  someFound = false,
   onMarkDeserted,
   onSaveStop,
   onSuspend,
@@ -164,7 +166,9 @@ export default function StopDetail({
             onClick={() => {
               if (
                 !window.confirm(
-                  "Nessun utente trovato in questa tappa? Gli utenti senza esito verranno registrati come non trovati e la tappa risulterà servita."
+                  someFound
+                    ? "Chiudere la tappa? Gli utenti senza esito verranno registrati come non trovati."
+                    : "Nessun utente trovato in questa tappa? Gli utenti senza esito verranno registrati come non trovati e la tappa risulterà servita."
                 )
               )
                 return;
@@ -172,7 +176,7 @@ export default function StopDetail({
               (onMarkDeserted?.() ?? Promise.resolve()).finally(() => setBusy(""));
             }}
           >
-            {busy === "des" ? "Registro…" : "Trovata deserta"}
+            {busy === "des" ? "Registro…" : someFound ? "Chiudi tappa" : "Trovata deserta"}
           </button>
         ) : null}
         {canManage && (stop.status === "suspended" || stop.status === "deleted") && !confirm && !edit ? (
