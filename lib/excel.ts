@@ -55,6 +55,37 @@ export async function buildExcelBlob(
   });
 }
 
+/** File Excel di riepilogo dell'uscita (invio per email): Tappa, Utente, Esito dell'uscita. */
+export async function buildSummaryExcelBlob(
+  rows: { stop: string; user: string; outcome: string }[],
+  sheetName: string
+): Promise<Blob> {
+  const XLSX = await import("xlsx");
+  const head = ["Tappa", "Utente", "Esito dell'uscita"];
+  const data = rows.map((r) => [r.stop, r.user, r.outcome]);
+  const ws = XLSX.utils.aoa_to_sheet([head, ...data]);
+  const all = [head, ...data];
+  ws["!cols"] = head.map((_, c) => ({
+    wch: Math.min(60, Math.max(8, ...all.map((r) => String(r[c] ?? "").length + 2))),
+  }));
+  // Celle unite: la tappa compare una sola volta per gruppo di utenti.
+  const merges: { s: { r: number; c: number }; e: { r: number; c: number } }[] = [];
+  let start = 0;
+  for (let i = 1; i <= data.length; i++) {
+    if (i === data.length || data[i][0] !== data[start][0]) {
+      if (i - start > 1) merges.push({ s: { r: start + 1, c: 0 }, e: { r: i, c: 0 } });
+      start = i;
+    }
+  }
+  ws["!merges"] = merges;
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31) || "Riepilogo");
+  const buf = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+  return new Blob([buf], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+}
+
 /** Contenuto di un Blob in base64 (per inviarlo a un'API in JSON). */
 export async function blobToBase64(blob: Blob): Promise<string> {
   const bytes = new Uint8Array(await blob.arrayBuffer());

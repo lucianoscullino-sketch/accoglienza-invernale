@@ -308,6 +308,7 @@ export default function App({ profile }: { profile: Profile }) {
   const [calAll, setCalAll] = useState(false);
   const [calMsg, setCalMsg] = useState("");
   const [cleanN, setCleanN] = useState(7); // soglia del tab "Pulizia utenti"
+  const [showOldNotes, setShowOldNotes] = useState(false); // note importanti più vecchie di una settimana
   const [rep, setRep] = useState({ from: addDaysKey(-6), to: today() });
   const [toastMsg, setToastMsg] = useState("");
   const toastT = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -914,11 +915,23 @@ export default function App({ profile }: { profile: Profile }) {
       toast("Solo l'associazione in uscita può modificare lo stato della tappa.");
       return;
     }
+    // Riportare la tappa a "da servire" annulla la visita di stasera: esiti utente e beni cancellati
+    const n = users.filter((u) => u.stop_id === sid && !!tonightLog(u.id)).length;
+    const g = stopLogs.find((x) => x.stop_id === sid && x.date === serviceKey);
+    const hasGoods = (g?.sacchi_a_pelo ?? 0) + (g?.coperte ?? 0) > 0;
+    if (
+      (n > 0 || hasGoods) &&
+      !window.confirm(
+        `Riportando la tappa a "da servire" verranno cancellati gli esiti registrati stasera per ${n} ${n === 1 ? "utente" : "utenti"} e i beni della tappa. Continuare?`
+      )
+    )
+      return;
     try {
       const { data, error } = await supabase().rpc("reset_stop_outing", { p_stop: sid });
       if (error) throw error;
-      const res = data as { stop_log: StopLog; reset_at: string };
+      const res = data as { stop_log: StopLog; reset_at: string; deleted_users: string[] };
       const sl = res.stop_log;
+      setLogs((prev) => prev.filter((l) => !(l.date === sl.date && res.deleted_users.includes(l.user_id))));
       setStops((prev) =>
         prev.map((s) => (s.id === sid ? { ...s, served_at: null, reset_at: res.reset_at } : s))
       );
@@ -1805,6 +1818,12 @@ export default function App({ profile }: { profile: Profile }) {
       }))
       .sort((a, b) => b.date.localeCompare(a.date));
 
+    // Per default solo le note dell'ultima settimana; le più vecchie si mostrano su richiesta.
+    const noteCutoff = addDaysKey(-7);
+    const recentNotes = noteRows.filter((r) => r.date >= noteCutoff);
+    const shownNotes = showOldNotes ? noteRows : recentNotes;
+    const hiddenNotes = noteRows.length - recentNotes.length;
+
     return (
       <>
         {isAdmin && (
@@ -1869,8 +1888,8 @@ export default function App({ profile }: { profile: Profile }) {
         )}
 
         <div className="stack" style={{ marginTop: isAdmin ? 12 : 0 }}>
-          <p className="subhead">Note importanti ({noteRows.length})</p>
-          {!noteRows.length ? (
+          <p className="subhead">Note importanti ({shownNotes.length})</p>
+          {!shownNotes.length ? (
             <p className="notice">Nessuna nota importante.</p>
           ) : (
             <div style={{ overflowX: "auto" }}>
@@ -1894,7 +1913,7 @@ export default function App({ profile }: { profile: Profile }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {noteRows.map((r) => (
+                  {shownNotes.map((r) => (
                     <tr key={r.key}>
                       <td style={{ padding: "6px 8px", verticalAlign: "top" }}>{orgName(r.org ?? "", orgs)}</td>
                       <td style={{ padding: "6px 8px", verticalAlign: "top" }}>
@@ -1917,6 +1936,13 @@ export default function App({ profile }: { profile: Profile }) {
               </table>
             </div>
           )}
+          {hiddenNotes > 0 || showOldNotes ? (
+            <button className="linkbtn" type="button" onClick={() => setShowOldNotes((v) => !v)}>
+              {showOldNotes
+                ? "Nascondi le note più vecchie di una settimana"
+                : `Mostra anche le note più vecchie (${hiddenNotes})`}
+            </button>
+          ) : null}
         </div>
       </>
     );
@@ -2426,7 +2452,12 @@ export default function App({ profile }: { profile: Profile }) {
           {tabsHTML()}
         </div>
         {!!notices.length && tab === "proposte" && (
-          <div className="broadcast" role="status" aria-label="Avvisi del coordinamento">
+          <div
+            className="broadcast"
+            role="status"
+            aria-label="Avvisi del coordinamento"
+            style={isAdmin ? { position: "static", flexShrink: 0, maxHeight: "none", overflow: "visible" } : undefined}
+          >
             {notices.map((n) => (
               <div className="broadcast-item" key={n.id}>
                 <span className="broadcast-tag">Avviso</span>
