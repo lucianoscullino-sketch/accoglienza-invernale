@@ -5,6 +5,7 @@
 // su Supabase (RLS).
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { AuthChangeEvent, Session } from "@supabase/supabase-js";
 import { useRouter } from "next/navigation";
 import MapView, { type MapItem, type Selection } from "@/components/MapView";
 import type { EntryValues } from "@/components/EntryFields";
@@ -390,7 +391,7 @@ export default function App({ profile }: { profile: Profile }) {
       if (toLogin) router.push("/login");
       else window.location.reload();
     };
-    const { data: sub } = sb.auth.onAuthStateChange((event, session) => {
+    const { data: sub } = sb.auth.onAuthStateChange((event: AuthChangeEvent, session: Session | null) => {
       if (event === "SIGNED_OUT") {
         reload(true);
         return;
