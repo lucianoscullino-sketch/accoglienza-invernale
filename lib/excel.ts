@@ -55,7 +55,7 @@ export async function buildExcelBlob(
   });
 }
 
-/** File Excel di riepilogo dell'uscita (invio per email): Tappa, Utente, Esito dell'uscita. */
+/** File Excel di riepilogo dell'uscita (invio per email): Tappa, Utente se presente, Esito dell'uscita. */
 export async function buildSummaryExcelBlob(
   rows: { stop: string; user: string; outcome: string }[],
   sheetName: string

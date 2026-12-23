@@ -379,6 +379,39 @@ export default function App({ profile }: { profile: Profile }) {
   const isAdmin = profile.role === "admin";
   const myOrg = profile.org_id;
 
+
+  // Cambio di account in un'altra scheda dello stesso browser: la sessione è condivisa,
+  // quindi questa scheda si ricarica per mostrare il ruolo corretto (o torna al login).
+  useEffect(() => {
+    const sb = supabase();
+    const reload = (toLogin: boolean) => {
+      if (leavingRef.current) return;
+      leavingRef.current = true; // uscita voluta: niente avviso beforeunload
+      if (toLogin) router.push("/login");
+      else window.location.reload();
+    };
+    const { data: sub } = sb.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT") {
+        reload(true);
+        return;
+      }
+      const uid = session?.user?.id;
+      if ((event === "SIGNED_IN" || event === "USER_UPDATED") && uid && uid !== profile.id) reload(false);
+    });
+    // Rete di sicurezza: al ritorno sulla scheda si controlla che l'account sia ancora lo stesso.
+    const check = async () => {
+      if (document.visibilityState !== "visible") return;
+      const { data } = await sb.auth.getSession();
+      const uid = data.session?.user?.id;
+      if (uid && uid !== profile.id) reload(false);
+    };
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      sub.subscription.unsubscribe();
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [profile.id, router]);
+
   useEffect(() => {
     let dead = false;
     (async () => {
