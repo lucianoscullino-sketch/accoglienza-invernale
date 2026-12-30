@@ -303,6 +303,7 @@ export default function App({ profile }: { profile: Profile }) {
   const [purgeBusy, setPurgeBusy] = useState(false);
   const [purgeErr, setPurgeErr] = useState("");
   const [exitError, setExitError] = useState("");
+  const [captain, setCaptain] = useState(""); // caposquadra indicato nel report inviato per email
   // Esiti registrati nella serata corrente (calcolati all'apertura del popup di uscita).
   const [exitCount, setExitCount] = useState(0);
   const [stopName, setStopName] = useState("");
@@ -1375,6 +1376,11 @@ export default function App({ profile }: { profile: Profile }) {
     const n = allRecs(users, logs).filter((r) => r.date === serviceKey).length;
     setExitCount(n);
     setExitError("");
+    try {
+      setCaptain(localStorage.getItem("accoglienza:caposquadra") || "");
+    } catch {
+      /* ignora */
+    }
     setExitOpen(true);
   }
 
@@ -1397,8 +1403,14 @@ export default function App({ profile }: { profile: Profile }) {
       if (!jwt) throw new Error("Sessione scaduta: rientra nell'app.");
       const res = await fetch("/api/admin/account/send_report", {
         method: "POST",
-        headers: { Authorization: `Bearer ${jwt}` },
+        headers: { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ captain: captain.trim() }),
       });
+      try {
+        localStorage.setItem("accoglienza:caposquadra", captain.trim());
+      } catch {
+        /* ignora */
+      }
       if (!res.ok) {
         const j = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(j.error || "Invio non riuscito.");
@@ -2367,6 +2379,21 @@ export default function App({ profile }: { profile: Profile }) {
                 c&apos;è un report da inviare.
               </p>
             )}
+                        {exitCount > 0 ? (
+              <div>
+                <label className="lb" htmlFor="exit-captain">
+                  Caposquadra (compare nel report)
+                </label>
+                <input
+                  id="exit-captain"
+                  type="text"
+                  maxLength={80}
+                  value={captain}
+                  onChange={(e) => setCaptain(e.target.value)}
+                  disabled={exitBusy}
+                />
+              </div>
+            ) : null}
             {exitError ? (
               <p className="notice" style={{ color: "var(--danger)" }}>
                 {exitError} Puoi riprovare, scaricare il file oppure uscire senza inviare.

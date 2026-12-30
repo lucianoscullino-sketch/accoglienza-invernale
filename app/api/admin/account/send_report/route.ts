@@ -96,7 +96,16 @@ export async function POST(req: Request) {
     if (o?.name) who = o.name;
   }
 
+  let captain = "";
+  try {
+    const b = (await req.json()) as { captain?: unknown };
+    if (typeof b.captain === "string") captain = b.captain.trim().slice(0, 80);
+  } catch {
+    /* nessun corpo */
+  }
+
   const sent = await emailOutingReport(report, {
+    captain,
     update: isUpdate,
     intro: isUpdate
       ? `In allegato il report aggiornato dell'uscita del ${outingDate}, inviato da ${who}. ` +
